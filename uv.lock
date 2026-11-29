@@ -854,7 +854,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "observable", specifier = "==0.3.*" },
     { name = "requests", specifier = "==2.*" },
-    { name = "websockets", specifier = "==15.*" },
+    { name = "websockets", specifier = ">=15,<18" },
 ]
 
 [package.metadata.requires-dev]

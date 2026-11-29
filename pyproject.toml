@@ -14,7 +14,7 @@ dependencies = [
     "certifi>=2026.10.19",
     "observable==0.3.*",
     "requests==2.*",
-    "websockets==15.*",
+    "websockets>=15,<18",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
