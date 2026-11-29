@@ -11,6 +11,7 @@ authors = [{ name = "Kirill Konshin" }]
 keywords = ["sdk", "ringcentral", "connect", "platform", "api", "python"]
 requires-python = ">=3.11"
 dependencies = [
+    "certifi>=2026.10.19",
     "observable==0.3.*",
     "requests==2.*",
     "websockets==15.*",

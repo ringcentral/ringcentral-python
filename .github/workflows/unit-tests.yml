@@ -54,6 +54,7 @@ jobs:
           import zipfile
 
           expected_dependencies = [
+              "certifi>=2026.10.19",
               "observable==0.3.*",
               "requests==2.*",
               "websockets==15.*",
