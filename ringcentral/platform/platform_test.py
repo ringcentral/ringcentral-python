@@ -1,8 +1,12 @@
 import sys
 import unittest
+from urllib.parse import parse_qs
+
 import requests_mock
 
+from .. import SDK
 from ..test import TestCase
+from .events import Events
 
 
 @requests_mock.Mocker()
@@ -11,9 +15,52 @@ class TestPlatform(TestCase):
         sdk = self.get_sdk(mock)
         self.assertEqual('d2hhdGV2ZXI6d2hhdGV2ZXI=', sdk.platform()._api_key())
 
-    def test_login(self, mock):
-        sdk = self.get_sdk(mock)
-        self.assertTrue(sdk.platform().auth().data()['access_token'])
+    def test_jwt_login(self, mock):
+        platform = SDK('whatever', 'whatever', 'https://whatever').platform()
+        self.authentication_mock(mock)
+        self.add(mock, 'GET', '/restapi/v2/accounts/~', {'id': '123'})
+
+        platform.login(jwt='jwt-token')
+
+        self.assertEqual({
+            'grant_type': ['urn:ietf:params:oauth:grant-type:jwt-bearer'],
+            'assertion': ['jwt-token'],
+        }, parse_qs(mock.last_request.text))
+        self.assertTrue(platform.auth().refresh_token_valid())
+        self.assertEqual('123', platform.get('/restapi/v2/accounts/~').json_dict()['id'])
+        self.assertEqual('bearer ACCESS_TOKEN', mock.last_request.headers['Authorization'])
+
+    def test_login_url(self, mock):
+        platform = SDK('client-id', 'secret', 'https://whatever').platform()
+        redirect_uri = 'http://localhost:5000/oauth2callback?source=a%2Fb'
+        expected_url = (
+            'https://whatever/restapi/oauth/authorize?response_type=code&client_id=client-id'
+            '&redirect_uri=http%3A//localhost%3A5000/oauth2callback%3Fsource%3Da%252Fb'
+        )
+
+        self.assertEqual(expected_url, platform.login_url(redirect_uri))
+        self.assertEqual(
+            expected_url + '&state=a%2Bb%20%26%20c&code_challenge=pkce-challenge&code_challenge_method=S256',
+            platform.login_url(redirect_uri, state='a+b & c', challenge='pkce-challenge'),
+        )
+
+    def test_login_code_with_pkce(self, mock):
+        redirect_uri = 'http://localhost:5000/oauth2callback'
+        platform = SDK('whatever', 'whatever', 'https://whatever', redirect_uri=redirect_uri).platform()
+        self.authentication_mock(mock)
+        self.add(mock, 'GET', '/restapi/v2/accounts/~', {'id': '123'})
+
+        platform.login(code='one-time-code', verifier='pkce-verifier')
+
+        self.assertEqual({
+            'grant_type': ['authorization_code'],
+            'redirect_uri': [redirect_uri],
+            'code': ['one-time-code'],
+            'code_verifier': ['pkce-verifier'],
+        }, parse_qs(mock.last_request.text))
+        self.assertTrue(platform.auth().refresh_token_valid())
+        self.assertEqual('123', platform.get('/restapi/v2/accounts/~').json_dict()['id'])
+        self.assertEqual('bearer ACCESS_TOKEN', mock.last_request.headers['Authorization'])
 
     def test_login_code(self, mock):
         sdk = self.get_sdk(mock)
@@ -27,15 +74,59 @@ class TestPlatform(TestCase):
         else:
             self.assertEqual(text, 'code=foo&grant_type=authorization_code&redirect_uri=https%3A%2F%2Fwhatever-redirect')
 
-    def test_login_fail(self, mock):
-        sdk = self.get_sdk(mock)
-        self.logout_mock(mock)
-        sdk.platform().logout()
-        self.authentication_mock(mock)
-        try:
-            sdk.platform().login()
-        except Exception as e:
-            self.assertTrue( e )
+    def test_client_credentials_login(self, mock):
+        platform = self.get_sdk(mock).platform()
+        auth = platform.auth()
+        events = []
+        platform.on(Events.loginSuccess, events.append)
+        self.add(mock, 'POST', '/restapi/oauth/token', {
+            'access_token': 'APP_TOKEN',
+            'token_type': 'Bearer',
+            'expires_in': 3600
+        })
+        self.add(mock, 'GET', '/restapi/v2/accounts/~', {'id': '123'})
+
+        response = platform.login()
+        token_request = mock.last_request
+        self.assertEqual({'grant_type': ['client_credentials']}, parse_qs(token_request.text))
+        self.assertEqual('Basic d2hhdGV2ZXI6d2hhdGV2ZXI=', token_request.headers['Authorization'])
+        self.assertEqual('application/x-www-form-urlencoded', token_request.headers['Content-Type'])
+        self.assertEqual([response], events)
+        self.assertIs(platform.auth(), auth)
+        self.assertEqual('', auth.refresh_token())
+        self.assertEqual('', auth.data()['owner_id'])
+        self.assertFalse(auth.refresh_token_valid())
+        self.assertTrue(platform.logged_in())
+        self.assertEqual('123', platform.get('/restapi/v2/accounts/~').json_dict()['id'])
+        self.assertEqual('Bearer APP_TOKEN', mock.last_request.headers['Authorization'])
+
+    def test_client_credentials_requires_client_id_and_secret(self, mock):
+        for key, secret in [('', 'secret'), ('key', '')]:
+            with self.subTest(key=key, secret=secret):
+                platform = SDK(key, secret, 'https://whatever').platform()
+                errors = []
+                platform.on(Events.loginError, errors.append)
+                with self.assertRaisesRegex(ValueError, 'requires a client ID and client secret') as failure:
+                    platform.login()
+                self.assertEqual([failure.exception], errors)
+
+        self.assertFalse(mock.called)
+
+    def test_client_credentials_rejects_missing_access_token(self, mock):
+        platform = self.get_sdk(mock).platform()
+        previous_auth = platform.auth().data()
+        events = []
+        errors = []
+        platform.on(Events.loginSuccess, events.append)
+        platform.on(Events.loginError, errors.append)
+        self.add(mock, 'POST', '/restapi/oauth/token', {'token_type': 'Bearer', 'expires_in': 3600})
+
+        with self.assertRaisesRegex(ValueError, 'Malformed OAuth response') as failure:
+            platform.login()
+
+        self.assertEqual([], events)
+        self.assertEqual([failure.exception], errors)
+        self.assertEqual(previous_auth, platform.auth().data())
 
     def test_login_code_redirect(self, mock):
         sdk = self.get_sdk(mock)

@@ -1,5 +1,6 @@
 import sys
 try:
+    import urllib.parse
     from urllib.parse import urlparse
 except ImportError:
     from urlparse import urlparse
@@ -144,7 +145,8 @@ class Platform(Observable):
 
     def login(self, username='', extension='', password='', code='', redirect_uri='', jwt='', verifier=''):
         """
-            Logs in the user using various authentication methods.
+            Authenticates a user or application. Call without arguments to use the
+            client ID and secret configured on the SDK for the client credentials grant.
 
             Args:
                 username (str, optional): The username for authentication. Required if password is provided. Default is ''.
@@ -162,7 +164,8 @@ class Platform(Observable):
                 Exception: If the login attempt fails or invalid parameters are provided.
 
             Note:
-                - This method supports multiple authentication flows including password-based, authorization code, and JWT.
+                - This method supports password, authorization code, JWT, and client credentials grants.
+                - Call `login()` again when a client credentials token expires.
                 - It checks for the presence of required parameters and raises an exception if necessary.
                 - Deprecation warning is issued for username-password login; recommend using JWT or OAuth instead.
                 - Constructs the appropriate request body based on the provided parameters.
@@ -171,11 +174,22 @@ class Platform(Observable):
                 - Triggers the loginSuccess or loginError event based on the outcome of the login attempt.
         """
         try:
-            if not code and not username and not password and not jwt:
-                raise Exception('Either code, or username with password, or jwt has to be provided')
             if username and password:
                 warnings.warn("username-password login will soon be deprecated. Please use jwt or OAuth instead.")
-            if not code and not jwt:
+            if jwt:
+                body = {
+                    'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                    'assertion': jwt
+                }
+            elif code:
+                body = {
+                    'grant_type': 'authorization_code',
+                    'redirect_uri': redirect_uri if redirect_uri else self._redirect_uri,
+                    'code': code
+                }
+                if verifier:
+                    body['code_verifier'] = verifier
+            elif username or password:
                 body = {
                     'grant_type': 'password',
                     'username': username,
@@ -185,23 +199,22 @@ class Platform(Observable):
                 }
                 if extension:
                     body['extension'] = extension
-            elif jwt:
-                body = {
-                    'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-                    'assertion': jwt
-                }
+            elif extension or redirect_uri or verifier:
+                raise Exception('Either code, or username with password, or jwt has to be provided')
             else:
-                body = {
-                    'grant_type': 'authorization_code',
-                    'redirect_uri': redirect_uri if redirect_uri else self._redirect_uri,
-                    'code': code
-                }
-                if verifier:
-                    body['code_verifier'] = verifier
+                if not self._key or not self._secret:
+                    raise ValueError('Client credentials login requires a client ID and client secret')
+                body = {'grant_type': 'client_credentials'}
 
             built_url = self.create_url( TOKEN_ENDPOINT, add_server=True )
             response = self._request_token( built_url, body=body)
-            self._auth.set_data(response.json_dict())
+            auth_data = response.json_dict()
+            if body['grant_type'] == 'client_credentials':
+                if not isinstance(auth_data, dict) or not auth_data.get('access_token'):
+                    raise ValueError('Malformed OAuth response: missing access token')
+                # Use fresh defaults so stored user credentials are cleared on success.
+                auth_data = Auth().set_data(auth_data).data()
+            self._auth.set_data(auth_data)
             self.trigger(Events.loginSuccess, response)
             return response
         except Exception as e:

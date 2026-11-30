@@ -42,6 +42,20 @@ res = platform.get('/account/~/extension/~')
 print('User loaded ' + res.json().name)
 ```
 
+### Client credentials
+
+For an app configured for the OAuth client credentials grant, call `login()` with
+no arguments. Call `login()` again when the access token expires.
+
+```py
+from ringcentral import SDK
+
+platform = SDK('CLIENT_ID', 'CLIENT_SECRET', 'SERVER').platform()
+platform.login()
+account = platform.get('/restapi/v2/accounts/~').json_dict()
+print(account['id'])
+```
+
 
 ## Subscribing for server events
 
