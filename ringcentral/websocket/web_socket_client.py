@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # encoding: utf-8
-from observable import Observable
+from .._observable import Observable
 import websockets
 from .web_socket_subscription import WebSocketSubscription
 from .events import WebSocketEvents

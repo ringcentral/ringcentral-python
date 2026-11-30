@@ -3,7 +3,7 @@
 import uuid
 import json
 from .events import WebSocketEvents
-from observable import Observable
+from .._observable import Observable
 
 # _subscription format example: https://git.ringcentral.com/platform/wsg/-/blob/master/RingCentral_WebSocket_API.md#step-4-subscribing-to-rc-events
 

@@ -3,6 +3,7 @@ import unittest
 from urllib.parse import parse_qs
 
 import requests_mock
+from observable import EventNotFound, HandlerNotFound
 
 from .. import SDK
 from ..test import TestCase
@@ -14,6 +15,70 @@ class TestPlatform(TestCase):
     def test_key(self, mock):
         sdk = self.get_sdk(mock)
         self.assertEqual('d2hhdGV2ZXI6d2hhdGV2ZXI=', sdk.platform()._api_key())
+
+    def test_event_registration_and_removal_return_values(self, mock):
+        platform = self.get_sdk(mock).platform()
+        event = Events.loginSuccess
+        received = []
+        handler = received.append
+
+        self.assertIs(platform.on(event, handler, handler), handler)
+        self.assertIs(platform.off(event, handler), True)
+        self.assertIs(platform.trigger(event, 'ignored'), False)
+        self.assertEqual(received, [])
+
+        platform.on(event, handler)
+        self.assertIs(platform.off(event), True)
+        platform.on(event, handler)
+        self.assertIs(platform.off(), True)
+        self.assertIs(platform.trigger(event, 'ignored'), False)
+
+    def test_one_shot_callback_unregisters_after_success(self, mock):
+        platform = self.get_sdk(mock).platform()
+        event = Events.loginSuccess
+        received = []
+
+        @platform.once(event)
+        def receive(payload, *, retry=False):
+            if retry:
+                raise RuntimeError('retry this callback')
+            received.append(payload)
+
+        with self.assertRaisesRegex(RuntimeError, 'retry this callback'):
+            platform.trigger(event, 'failed', retry=True)
+        self.assertIs(platform.trigger(event, 'delivered'), True)
+        self.assertIs(platform.trigger(event, 'ignored'), False)
+        self.assertEqual(received, ['delivered'])
+
+    def test_event_removal_errors_keep_their_arguments(self, mock):
+        platform = self.get_sdk(mock).platform()
+        event = Events.loginSuccess
+        received = []
+        registered = received.append
+        missing = received.extend
+
+        with self.assertRaises(EventNotFound) as missing_event:
+            platform.off(event)
+        self.assertEqual(missing_event.exception.args, (event,))
+
+        platform.on(event, registered)
+        with self.assertRaises(HandlerNotFound) as missing_handler:
+            platform.off(event, missing)
+        self.assertEqual(missing_handler.exception.args, (event, missing))
+
+    def test_callback_can_remove_pending_callback_during_dispatch(self, mock):
+        platform = self.get_sdk(mock).platform()
+        event = Events.loginSuccess
+        received = []
+        pending = received.append
+
+        def remove_pending(payload):
+            platform.off(event, pending)
+            received.append(payload)
+
+        platform.on(event, remove_pending, pending)
+        self.assertIs(platform.trigger(event, 'delivered'), True)
+        self.assertEqual(received, ['delivered'])
 
     def test_jwt_login(self, mock):
         platform = SDK('whatever', 'whatever', 'https://whatever').platform()

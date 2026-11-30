@@ -689,9 +689,12 @@ wheels = [
 
 [[package]]
 name = "observable"
-version = "0.3.2"
+version = "1.0.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/cc/88/448d24481afa4861d7b095014aab2ffac120137accdc8f76494fd315f2dc/observable-0.3.2.tar.gz", hash = "sha256:1c9fe3e05d3047e900d39f98a514611a29bb81c1aa459c5d7fad669743712d4e", size = 2355, upload-time = "2017-03-11T22:14:49.075Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/24/57/013c2610cf93f9ae87e522be17d679bcba0e7cee2cd8da4dc8efddef1138/observable-1.0.3.tar.gz", hash = "sha256:97fe8e9d8c2a6185cee3661fa5fba9ce38c7ba388894132940cd6a81633626d9", size = 5793, upload-time = "2018-09-20T13:58:16.444Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/45/7c/b4b63f447378e8a0ebcd338d90f9389f57fb23253127425beacf0129edcb/observable-1.0.3-py2.py3-none-any.whl", hash = "sha256:955a721a225fe3a1df28b58c0d7add38e08cd49afd88d14669b2884410f47d10", size = 8056, upload-time = "2018-09-20T13:58:14.981Z" },
+]
 
 [[package]]
 name = "packaging"
@@ -862,7 +865,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "observable", specifier = "==0.3.*" },
+    { name = "observable", specifier = "~=1.0.3" },
     { name = "requests", specifier = "==2.*" },
     { name = "websockets", specifier = "==15.*" },
 ]

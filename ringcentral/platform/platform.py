@@ -4,7 +4,7 @@ try:
     from urllib.parse import urlparse
 except ImportError:
     from urlparse import urlparse
-from observable import Observable
+from .._observable import Observable
 from functools import reduce
 from .auth import Auth
 from .events import Events
