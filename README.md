@@ -2,7 +2,6 @@
 
 [![Unit Tests](https://github.com/ringcentral/ringcentral-python/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/ringcentral/ringcentral-python/actions/workflows/unit-tests.yml)
 [![Coverage Status](https://coveralls.io/repos/github/ringcentral/ringcentral-python/badge.svg?branch=master)](https://coveralls.io/github/ringcentral/ringcentral-python?branch=master)
-[![Code Document](https://img.shields.io/badge/pythondoc-reference-blue?branch=master&service=github)](https://ringcentral.github.io/ringcentral-python/ringcentral.html)
 [![Twitter](https://img.shields.io/twitter/follow/ringcentraldevs.svg?style=social&label=follow)](https://twitter.com/RingCentralDevs)
 
 __[RingCentral Developers](https://developer.ringcentral.com/api-products)__ is a cloud communications platform which can be accessed via more than 70 APIs. The platform's main capabilities include technologies that enable:
@@ -11,7 +10,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 ## Additional resources
 
 * [RingCentral API Reference](https://developer.ringcentral.com/api-docs/latest/index.html) - an interactive reference for the RingCentral API that allows developers to make API calls with no code.
-* [Document](https://ringcentral.github.io/ringcentral-python/ringcentral.html) - an interactive reference for the SDK code documentation.
+* [Python SDK API reference](https://ringcentral.github.io/ringcentral-python/ringcentral.html)
 
 
 ## Important change logs
@@ -81,43 +80,9 @@ connection, use `send(data, text=True)`. Version 17 requires `text` as a keyword
 [websockets 17 migration notes](https://websockets.readthedocs.io/en/17.4/project/changelog.html#backwards-incompatible-changes)
 
 
-## Send sms
-```py
-import time
-from ringcentral import SDK
+## Send SMS
 
-database = []
-database.append({"Customer":"Tyler","Payment":"Due","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Chen","Payment":"Paid","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Anne","Payment":"Paid","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Brown","Payment":"Due","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Peter","Payment":"Due","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"White","Payment":"Paid","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Lisa","Payment":"Paid","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Dan","Payment":"Paid","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Stephanie","Payment":"Due","PhoneNumber":"xxxxxxxxxxx"})
-database.append({"Customer":"Lukas","Payment":"Due","PhoneNumber":"xxxxxxxxxxx"})
-
-sdk = SDK('CLIENT_ID', 'CLIENT_SECRET', 'SERVER')
-platform = sdk.platform()
-platform.login(jwt='JWT_TOKEN')
-
-def sendSMS(message, number):
-    params = {'from': {'phoneNumber': 'USERNAME'},'to': [{'phoneNumber': number}],'text': message}
-    response = platform.post('/restapi/v1.0/account/~/extension/~/sms', params)
-    print('Sent payment reminder to ' + number)
-
-def main():
-    for i in range(len(database)):
-        customer = database[i]
-        if customer['Payment'] == "Due":
-            sendSMS("Hi " + customer['Customer'] + ". Your payment is due.", customer['PhoneNumber'])
-        time.sleep(5)
-    print("Send payment reminder done.")
-
-if __name__ == '__main__':
-    main()
-```
+See the [SMS demo](https://github.com/ringcentral/ringcentral-python/blob/master/ringcentral/demos/demo_sms.py) for a complete example.
 
 
 ## dev-notes
