@@ -1,6 +1,6 @@
 ## Install uv
 
-This repository uses [uv](https://docs.astral.sh/uv/) for Python interpreter management, dependency locking, command execution, and package building. Install it with:
+This repository uses [uv](https://docs.astral.sh/uv/) for Python interpreter management, dependency locking, command execution, and package building. CI and the release workflow use uv 0.13.10. Install uv with:
 
 ```
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -8,11 +8,22 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ## Install Python
 
-The repository requests CPython 3.11 (the package's minimum supported version) in `.python-version`. Install it with uv — it is managed by uv and kept separate from your operating-system Python:
+The repository defaults to CPython 3.15, the newest stable series, in `.python-version`. The SDK supports CPython 3.11 and later, and CI tests CPython 3.11 through 3.15. Install the project interpreter with uv:
 
 ```
 uv python install
 ```
+
+If you already have an older 3.15 patch installed, upgrade it and check the
+project interpreter:
+
+```
+uv python upgrade 3.15
+uv run --locked python --version
+```
+
+When a new stable CPython series ships, update the local default, CI test matrix,
+single-interpreter jobs, and these instructions together.
 
 ## Synchronize dependencies
 
@@ -32,8 +43,8 @@ uv run --locked python -m unittest discover . --pattern '*test.py'
 
 ## Run unit tests with coverage report
 
-CI runs this check on CPython 3.11 and 3.14. Add `--python 3.14` after
-`uv run --locked` in both commands to select the second CI interpreter locally.
+CI runs this check on CPython 3.11 through 3.15. Add `--python 3.11` after
+`uv run --locked` in both commands to exercise the oldest supported version locally.
 
 ```
 uv run --locked coverage run -m unittest discover . --pattern '*test.py'
@@ -99,7 +110,7 @@ uv sync --locked
 Unit tests and the local WebSocket transport check require no RingCentral credentials.
 The transport check opens a real connection to a loopback server through the SDK.
 When changing the supported websockets range, run the WebSocket tests for each
-proposed major on CPython 3.11 and 3.14. For example, to check websockets 16.1.1:
+proposed major on the supported stable CPython series. For example, to check websockets 16.1.1 on Python 3.11:
 
 ```bash
 uv run --locked --python 3.11 --with 'websockets==16.1.1' python -m unittest discover -s ringcentral/websocket -t . -p '*test.py'
@@ -162,15 +173,19 @@ The WebSocket subscription demo (`demo_subscription.py`) requires an application
 
 After the integrated checks pass, use a clean checkout of the tested commit on
 `master`. Confirm that the README and release notes describe the changes in that
-commit. Set the intended tag below and build both artifacts into a fresh directory.
+commit. Use uv 0.13.10 and CPython 3.15, as in the tag workflow. Set the intended
+version below, run the release tests, build both artifacts into a fresh directory,
+and check both artifacts with strict Twine validation and metadata inspection.
 
 ```sh
 release_version=1.0.0
 release_commit=$(git rev-parse HEAD) &&
 release_dist=$(mktemp -d) &&
-uv sync --locked --python 3.11 &&
+uv sync --locked --python 3.15 &&
+uv run --locked coverage run -m unittest discover . --pattern '*test.py' &&
+uv run --locked coverage report &&
 uv build --no-sources --out-dir "$release_dist" &&
-uv run --locked twine check "$release_dist"/* &&
+uv run --locked twine check --strict "$release_dist"/* &&
 uv run --locked python -E - "$release_version" "$release_dist" <<'PY'
 import sys
 from email.parser import BytesParser
@@ -178,11 +193,18 @@ from pathlib import Path
 from tarfile import open as open_tar
 from zipfile import ZipFile
 
+from packaging.requirements import Requirement
+
 version, directory = sys.argv[1:]
 dist = Path(directory)
 stem = f"ringcentral-{version}"
 wheel_path, = dist.glob(f"{stem}-*.whl")
 sdist_path = dist / f"{stem}.tar.gz"
+required_http_dependencies = {
+    Requirement("certifi>=2026.10.19"),
+    Requirement("requests>=2.33.0,<3"),
+    Requirement("urllib3>=2.8.0,<3"),
+}
 
 with ZipFile(wheel_path) as wheel, open_tar(sdist_path, "r:gz") as sdist:
     wheel_metadata = wheel.read(f"{stem}.dist-info/METADATA")
@@ -192,7 +214,8 @@ with ZipFile(wheel_path) as wheel, open_tar(sdist_path, "r:gz") as sdist:
             assert metadata["Name"] == "ringcentral", path
             assert metadata["Version"] == version, (path, metadata["Version"])
             assert metadata["Requires-Python"] == ">=3.11", path
-            assert "certifi>=2026.10.19" in metadata.get_all("Requires-Dist", []), path
+            dependencies = set(map(Requirement, metadata.get_all("Requires-Dist", [])))
+            assert required_http_dependencies <= dependencies, (path, dependencies)
             print(f"Verified {path.name} ({metadata['Version']})")
 PY
 ```
@@ -220,7 +243,7 @@ Check a fresh install from PyPI outside the repository.
 ```sh
 (
   cd "${release_dist:?}" &&
-  uv run --no-project --isolated --python 3.11 --with "ringcentral==${release_version:?}" \
+  uv run --no-project --isolated --python 3.15 --with "ringcentral==${release_version:?}" \
     python -I -c 'from importlib.metadata import version; import ringcentral; print(version("ringcentral"))'
 )
 ```
