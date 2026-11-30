@@ -202,7 +202,9 @@ PY
 After the maintainer authorizes publication, create the tag on the verified
 commit. Before pushing it, confirm that it resolves to the commit you built.
 If you start a new shell, restore the intended version and the original commit
-SHA as `release_version` and `release_commit`.
+SHA as `release_version` and `release_commit`. Restore `release_dist` to the
+directory containing the verified artifacts before running the package checks
+below.
 
 ```sh
 tag_commit=$(git rev-parse --verify "refs/tags/${release_version:?}^{commit}") &&
@@ -217,8 +219,8 @@ Check a fresh install from PyPI outside the repository.
 
 ```sh
 (
-  cd "$release_dist"
-  uv run --no-project --isolated --python 3.11 --with "ringcentral==$release_version" \
+  cd "${release_dist:?}" &&
+  uv run --no-project --isolated --python 3.11 --with "ringcentral==${release_version:?}" \
     python -c 'from importlib.metadata import version; import ringcentral; print(version("ringcentral"))'
 )
 ```
@@ -238,5 +240,7 @@ password = pypi-<your-token>
 Upload the verified artifacts through Twine:
 
 ```
-uv run --locked twine upload "$release_dist"/*
+uv run --locked twine upload \
+  "${release_dist:?}"/ringcentral-"${release_version:?}"-*.whl \
+  "$release_dist/ringcentral-$release_version.tar.gz"
 ```

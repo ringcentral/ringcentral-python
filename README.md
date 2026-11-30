@@ -21,6 +21,8 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - The SDK requires CPython 3.11 or later.
 - WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
 - The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
+- The SDK supports `websockets` versions 15 through 17. See [Subscribing for server events](#subscribing-for-server-events) if you use the underlying connection directly.
+- Upgraded to `observable` 1.x while preserving SDK callback registration and dispatch behavior.
 - Apps configured for the OAuth client credentials grant can call `login()` without arguments.
 - This release carries forward the 0.9.3 certificate bundle fix by requiring `certifi>=2026.10.19`.
 - Development and release checks use a locked uv environment.
