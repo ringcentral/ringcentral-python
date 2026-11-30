@@ -32,6 +32,9 @@ uv run --locked python -m unittest discover . --pattern '*test.py'
 
 ## Run unit tests with coverage report
 
+CI runs this check on CPython 3.11 and 3.14. Add `--python 3.14` after
+`uv run --locked` in both commands to select the second CI interpreter locally.
+
 ```
 uv run --locked coverage run -m unittest discover . --pattern '*test.py'
 

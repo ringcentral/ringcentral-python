@@ -1,7 +1,7 @@
-coverage>=4.3.1
+coverage>=7.18.0
 coveralls>=1.1
 requests-mock>=1.2.0
-python-dotenv>=1.0.0
+python-dotenv>=1.2.4
 twine
-build
+build>=1.6.1
 pdoc==16.0.0
