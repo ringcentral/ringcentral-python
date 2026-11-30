@@ -26,6 +26,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - This release carries forward the 0.9.3 certificate bundle fix by requiring `certifi>=2026.10.19`.
 - Installation requires Requests 2.33.0 or later and urllib3 2.8.0 or later within their 2.x series to pick up security fixes in existing environments.
 - Development defaults to Python 3.15. Development and release checks use a locked uv environment.
+- API exception messages omit headers, query strings, and fragments from formatted request details. See [Error handling](#error-handling) for access to the original request.
 
 ### Earlier releases
 
@@ -68,6 +69,14 @@ platform.login()
 account = platform.get('/restapi/v2/accounts/~').json_dict()
 print(account['id'])
 ```
+
+### Error handling
+
+For failed HTTP responses, the SDK includes the status and RingCentral error text
+in the exception message. Its formatted request details contain the method and URL
+path, with headers, query strings, and fragments omitted. To inspect the original
+request explicitly, call `exc.api_response().request()` on the caught
+`ApiException`.
 
 
 ## Subscribing for server events
