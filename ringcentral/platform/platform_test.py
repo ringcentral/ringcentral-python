@@ -1,4 +1,3 @@
-import sys
 import unittest
 from urllib.parse import parse_qs
 
@@ -134,10 +133,7 @@ class TestPlatform(TestCase):
         self.authentication_mock(mock)
         sdk.platform().login(code='foo')
         text = str(mock.request_history[-1].text)
-        if sys.version_info[0] == 3:
-            self.assertEqual(text, 'grant_type=authorization_code&redirect_uri=https%3A%2F%2Fwhatever-redirect&code=foo')
-        else:
-            self.assertEqual(text, 'code=foo&grant_type=authorization_code&redirect_uri=https%3A%2F%2Fwhatever-redirect')
+        self.assertEqual(text, 'grant_type=authorization_code&redirect_uri=https%3A%2F%2Fwhatever-redirect&code=foo')
 
     def test_client_credentials_login(self, mock):
         platform = self.get_sdk(mock).platform()
@@ -200,10 +196,7 @@ class TestPlatform(TestCase):
         self.authentication_mock(mock)
         sdk.platform().login(code='foo', redirect_uri='bar')
         text = str(mock.request_history[-1].text)
-        if sys.version_info[0] == 3:
-            self.assertEqual(text, 'grant_type=authorization_code&redirect_uri=bar&code=foo')
-        else:
-            self.assertEqual(text, 'code=foo&grant_type=authorization_code&redirect_uri=bar')
+        self.assertEqual(text, 'grant_type=authorization_code&redirect_uri=bar&code=foo')
 
     def test_refresh_with_outdated_token(self, mock):
         sdk = self.get_sdk(mock)

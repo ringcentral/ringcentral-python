@@ -7,7 +7,6 @@ from urllib.parse import urlsplit
 import requests
 
 from .json_object import *
-from ..core import is_third
 
 
 def get_prepared_request_details(request):
@@ -114,10 +113,7 @@ class ApiResponse:
 def create_response(payload, status):
     res = requests.Response()
     res.headers = dict(payload)
-    if is_third():
-        res._content = bytes(payload.get_payload(), 'utf8')
-        res.encoding = 'utf8'
-    else:
-        res._content = str(payload.get_payload())
+    res._content = bytes(payload.get_payload(), 'utf8')
+    res.encoding = 'utf8'
     res.status_code = status
     return res

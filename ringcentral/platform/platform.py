@@ -1,9 +1,6 @@
 import sys
-try:
-    import urllib.parse
-    from urllib.parse import urlparse
-except ImportError:
-    from urlparse import urlparse
+import urllib.parse
+from urllib.parse import urlparse
 from .._observable import Observable
 from functools import reduce
 from .auth import Auth

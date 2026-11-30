@@ -1,11 +1,11 @@
-import urllib
+import urllib.parse
 import base64
-import sys
 import re
 
 
 def is_third():
-    return sys.version_info >= (3, 0)
+    """Return True because all supported Python versions are Python 3."""
+    return True
 
 
 def urlencode(s):
@@ -17,20 +17,8 @@ def urlencode(s):
 
         Returns:
             str: A URL-encoded string representing the input dictionary.
-
-        Raises:
-            Exception: If neither `urllib.urlencode` nor `urllib.parse.urlencode` is available.
-
-        Note:
-            This function checks for the presence of `urllib.urlencode` and `urllib.parse.urlencode`
-            to ensure compatibility across Python 2 and Python 3.
     """
-    if hasattr(urllib, 'urlencode'):
-        return urllib.urlencode(s)
-    elif hasattr(urllib, 'parse'):
-        return urllib.parse.urlencode(s)
-    else:
-        raise Exception("No urlencode")
+    return urllib.parse.urlencode(s)
 
 
 def iterator(thing):
@@ -59,23 +47,17 @@ def base64encode(s):
         str: The base64 encoded string.
 
     """
-    # Use Python 3 compatible base64 encoding if detected, otherwise use default encoding
-    if is_third():
-        return str(base64.b64encode(bytes(s, 'utf8')), 'utf8')
-    else:
-        return base64.b64encode(s)
+    return str(base64.b64encode(bytes(s, 'utf8')), 'utf8')
 
 
 def tostr(s):
-    if is_third():
-        return str(s, 'utf8')
-    else:
-        return str(s)
+    """Decode a UTF-8 byte sequence to a string."""
+    return str(s, 'utf8')
 
 
 def clean_decrypted(s):
     """
-    Cleans the decrypted string `s` by removing specific control characters.
+    Removes control characters U+0001 through U+0010 and trims whitespace.
 
     Parameters:
         s (str): The decrypted string to be cleaned.
@@ -83,7 +65,4 @@ def clean_decrypted(s):
     Returns:
         str: The cleaned decrypted string.
     """
-    if is_third():
-        return re.sub(r"[\u0001-\u0010]", '', s).strip()
-    else:
-        return s.replace('\x05', '')
+    return re.sub(r"[\u0001-\u0010]", '', s).strip()
