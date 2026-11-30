@@ -25,6 +25,8 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/ringcentral/ringcentral-python"
+Documentation = "https://ringcentral.github.io/ringcentral-python/ringcentral.html"
+"Issue Tracker" = "https://github.com/ringcentral/ringcentral-python/issues"
 
 [dependency-groups]
 dev = [

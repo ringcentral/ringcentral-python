@@ -51,7 +51,7 @@ The template preserves links to inherited methods such as `WebSocketClient.on`. 
 
 ## Build distributions
 
-Build the source distribution and wheel the way publish-style builds do, with uv-specific source overrides disabled:
+Build the source distribution, then build a wheel from that archive with uv-specific source overrides disabled:
 
 ```
 uv build --no-sources
@@ -70,7 +70,7 @@ uv sync --locked
 
 Dependency updates are intentional, reviewable changes — ordinary setup and commands never modify the lockfile.
 
-- After a declared constraint in `pyproject.toml` or a legacy requirements file changes, refresh the lockfile:
+- After a declared constraint in `pyproject.toml` changes, refresh the lockfile:
 
   ```
   uv lock
