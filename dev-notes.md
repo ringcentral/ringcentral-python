@@ -221,7 +221,7 @@ Check a fresh install from PyPI outside the repository.
 (
   cd "${release_dist:?}" &&
   uv run --no-project --isolated --python 3.11 --with "ringcentral==${release_version:?}" \
-    python -c 'from importlib.metadata import version; import ringcentral; print(version("ringcentral"))'
+    python -I -c 'from importlib.metadata import version; import ringcentral; print(version("ringcentral"))'
 )
 ```
 

@@ -126,4 +126,4 @@ jobs:
       - name: Install and import the wheel in a clean environment
         run: |
           wheel=$(ls dist/ringcentral-*.whl)
-          uv run --no-project --with "$wheel" python -I -c "from ringcentral import SDK; from importlib.metadata import version; print('imported', version('ringcentral'))"
+          uv run --no-project --isolated --with "$wheel" python -I -c "from ringcentral import SDK; from importlib.metadata import version; print('imported', version('ringcentral'))"
