@@ -20,14 +20,19 @@ jobs:
           python-version: "3.15"
 
       - name: Generate Docs
+        id: docs
         run: |
+          docs_dir=$(mktemp -d)
           uv sync --locked
-          uv run --locked pdoc --template-directory .github/pdoc --output ./docs ./ringcentral
-          test -s ./docs/ringcentral.html
-          grep -q 'id="WebSocketClient.on"' ./docs/ringcentral/websocket/web_socket_client.html
+          uv run --locked pdoc --template-directory .github/pdoc --output "$docs_dir" ./ringcentral
+          test -s "$docs_dir/ringcentral.html"
+          test -s "$docs_dir/ringcentral/test/testcase.html"
+          grep -q 'id="WebSocketClient.on"' "$docs_dir/ringcentral/websocket/web_socket_client.html"
+          test ! -e "$docs_dir/agents"
+          echo "directory=$docs_dir" >> "$GITHUB_OUTPUT"
 
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs
+          publish_dir: ${{ steps.docs.outputs.directory }}

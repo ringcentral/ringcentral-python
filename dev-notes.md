@@ -54,11 +54,20 @@ uv run --locked coverage report
 
 ## Generate API documentation
 
-```
-uv run --locked pdoc --template-directory .github/pdoc --output ./docs ./ringcentral
+Generate and check the API reference in a fresh directory.
+
+```sh
+docs_dir=$(mktemp -d) &&
+uv run --locked pdoc --template-directory .github/pdoc --output "$docs_dir" ./ringcentral &&
+test -s "$docs_dir/ringcentral.html" &&
+test -s "$docs_dir/ringcentral/test/testcase.html" &&
+grep -q 'id="WebSocketClient.on"' "$docs_dir/ringcentral/websocket/web_socket_client.html" &&
+test ! -e "$docs_dir/agents"
 ```
 
-The template preserves links to inherited methods such as `WebSocketClient.on`. Open `docs/ringcentral.html` to check the generated API reference. The Pages workflow checks the entry page and inherited-method link before deploying.
+Open `$docs_dir/ringcentral.html` to preview the result. The Pages workflow runs
+these checks and publishes the generated directory. Contributor instructions
+are maintained under `docs/agents` in the repository.
 
 ## Build distributions
 
