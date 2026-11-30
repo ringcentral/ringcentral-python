@@ -34,7 +34,7 @@ dev = [
     "python-dotenv>=1.0.0",
     "twine",
     "build",
-    "pdoc==14.4.0",
+    "pdoc==16.0.0",
 ]
 
 [tool.setuptools.packages.find]

@@ -1,0 +1,17 @@
+{% extends "default/module.html.jinja2" %}
+
+{# Keep links to inherited SDK methods even when their base modules are external. #}
+{% macro inherited(cls) %}
+    {% for base, members in cls.inherited_members.items() %}
+        {% set member_html %}
+            {% for member in members if is_public(member) | trim %}
+                <dd id="{{ member.qualname }}" class="{{ member.kind }}">
+                    {{- member.taken_from | link(text=member.name.replace("__init__", base[1])) -}}
+                </dd>
+            {% endfor %}
+        {% endset %}
+        {% if member_html | trim %}
+            <div><dt>{{ base | link }}</dt>{{ member_html }}</div>
+        {% endif %}
+    {% endfor %}
+{% endmacro %}

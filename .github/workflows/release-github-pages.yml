@@ -11,21 +11,23 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python 3.11 and uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.12.8"
+          version: "0.13.10"
           python-version: "3.11"
 
       - name: Generate Docs
         run: |
           uv sync --locked
-          uv run --locked pdoc --output ./docs ./ringcentral
+          uv run --locked pdoc --template-directory .github/pdoc --output ./docs ./ringcentral
+          test -s ./docs/ringcentral.html
+          grep -q 'id="WebSocketClient.on"' ./docs/ringcentral/websocket/web_socket_client.html
 
       - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v3
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./docs
