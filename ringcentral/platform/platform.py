@@ -6,9 +6,14 @@ except ImportError:
     from urlparse import urlparse
 from observable import Observable
 from functools import reduce
-from .auth import Auth
+from threading import RLock
+
+from requests import PreparedRequest
+
+from .auth import Auth, CLIENT_CREDENTIALS
 from .events import Events
 from ..core import base64encode
+from ..http.api_exception import ApiException
 import warnings
 
 ACCOUNT_ID = '~'
@@ -53,6 +58,8 @@ class Platform(Observable):
         self._secret = secret
         self._client = client
         self._auth = Auth()
+        self._auth_lock = RLock()
+        self._app_token_generation = 0
         self._account = ACCOUNT_ID
         self._known_prefixes = known_prefixes if known_prefixes else KNOWN_PREFIXES
         self._userAgent = ((self._name + ('/' + self._version if self._version else '') + ' ') if self._name else '') + \
@@ -118,7 +125,8 @@ class Platform(Observable):
             - If any exceptions occur during the process, it returns False.
         """
         try:
-            return self._auth.access_token_valid() or self.refresh()
+            with self._auth_lock:
+                return self._auth.access_token_valid() or self.refresh()
         except:
             return False
 
@@ -165,7 +173,7 @@ class Platform(Observable):
 
             Note:
                 - This method supports password, authorization code, JWT, and client credentials grants.
-                - Call `login()` again when a client credentials token expires.
+                - Authenticated requests automatically renew client credentials tokens.
                 - It checks for the presence of required parameters and raises an exception if necessary.
                 - Deprecation warning is issued for username-password login; recommend using JWT or OAuth instead.
                 - Constructs the appropriate request body based on the provided parameters.
@@ -202,19 +210,12 @@ class Platform(Observable):
             elif extension or redirect_uri or verifier:
                 raise Exception('Either code, or username with password, or jwt has to be provided')
             else:
-                if not self._key or not self._secret:
-                    raise ValueError('Client credentials login requires a client ID and client secret')
-                body = {'grant_type': 'client_credentials'}
+                body = {'grant_type': CLIENT_CREDENTIALS}
 
-            built_url = self.create_url( TOKEN_ENDPOINT, add_server=True )
-            response = self._request_token( built_url, body=body)
-            auth_data = response.json_dict()
-            if body['grant_type'] == 'client_credentials':
-                if not isinstance(auth_data, dict) or not auth_data.get('access_token'):
-                    raise ValueError('Malformed OAuth response: missing access token')
-                # Use fresh defaults so stored user credentials are cleared on success.
-                auth_data = Auth().set_data(auth_data).data()
-            self._auth.set_data(auth_data)
+            with self._auth_lock:
+                token_url = self.create_url(TOKEN_ENDPOINT, add_server=True)
+                response = self._request_token(token_url, body=body)
+                self._store_token_response(response, body['grant_type'])
             self.trigger(Events.loginSuccess, response)
             return response
         except Exception as e:
@@ -223,7 +224,7 @@ class Platform(Observable):
 
     def refresh(self):
         """
-            Refreshes the authentication tokens.
+            Renews the access token using the active session's OAuth grant.
 
             Returns:
                 Response: The response object containing refreshed authentication data if successful.
@@ -232,21 +233,33 @@ class Platform(Observable):
                 Exception: If the refresh token has expired or if any error occurs during the refresh process.
 
             Note:
-                - This method checks if the refresh token is still valid using `_auth.refresh_token_valid()`.
-                - Constructs the request body with the grant type as 'refresh_token' and includes the refresh token.
-                - Sends the token refresh request using `_request_token` at this '/restapi/oauth/token end point.
+                - Client credentials sessions repeat the client credentials exchange.
+                - User sessions use their existing refresh token.
                 - Triggers the refreshSuccess or refreshError event based on the outcome of the refresh attempt.
         """
         try:
-            if not self._auth.refresh_token_valid():
-                raise Exception('Refresh token has expired')
-            response = self._request_token(TOKEN_ENDPOINT, body={
-                'grant_type': 'refresh_token',
-                'refresh_token': self._auth.refresh_token(),
-                'access_token_ttl': ACCESS_TOKEN_TTL,
-                'refresh_token_ttl': REFRESH_TOKEN_TTL
-            })
-            self._auth.set_data(response.json_dict())
+            with self._auth_lock:
+                client_credentials = self._auth.grant_type() == CLIENT_CREDENTIALS
+                if client_credentials:
+                    body = {'grant_type': CLIENT_CREDENTIALS}
+                else:
+                    if not self._auth.refresh_token_valid():
+                        raise Exception('Refresh token has expired')
+                    body = {
+                        'grant_type': 'refresh_token',
+                        'refresh_token': self._auth.refresh_token(),
+                        'access_token_ttl': ACCESS_TOKEN_TTL,
+                        'refresh_token_ttl': REFRESH_TOKEN_TTL
+                    }
+
+                try:
+                    response = self._request_token(TOKEN_ENDPOINT, body=body)
+                    self._store_token_response(response, body['grant_type'])
+                except Exception:
+                    if client_credentials:
+                        self._auth.reset()
+                        self._auth.set_data({'grant_type': CLIENT_CREDENTIALS})
+                    raise
             self.trigger(Events.refreshSuccess, response)
             return response
         except Exception as e:
@@ -270,10 +283,11 @@ class Platform(Observable):
                 - Triggers the logoutSuccess or logoutError event based on the outcome of the logout attempt.
         """
         try:
-            response = self._request_token(REVOKE_ENDPOINT, body={
-                'token': self._auth.access_token()
-            })
-            self._auth.reset()
+            with self._auth_lock:
+                response = self._request_token(REVOKE_ENDPOINT, body={
+                    'token': self._auth.access_token()
+                })
+                self._auth.reset()
             self.trigger(Events.logoutSuccess, response)
             return response
         except Exception as e:
@@ -294,8 +308,9 @@ class Platform(Observable):
                 - Modifies the request URL using `create_url`, adding the server URL if necessary.
         """
         if not skip_auth_check:
-            self._ensure_authentication()
-            request.headers['Authorization'] = self._auth_header()
+            with self._auth_lock:
+                self._ensure_authentication()
+                request.headers['Authorization'] = self._auth_header()
 
         request.headers['User-Agent'] = self._userAgent
         request.headers['X-User-Agent'] = self._userAgent
@@ -304,7 +319,39 @@ class Platform(Observable):
         return request
 
     def send_request(self, request, skip_auth_check=False):
-        return self._client.send(self.inflate_request(request, skip_auth_check=skip_auth_check))
+        if skip_auth_check:
+            return self._client.send(self.inflate_request(request, skip_auth_check=True))
+
+        with self._auth_lock:
+            request = self.inflate_request(request, skip_auth_check=False)
+            app_generation = None
+            if self._auth.grant_type() == CLIENT_CREDENTIALS:
+                app_generation = self._app_token_generation
+
+        try:
+            return self._client.send(request)
+        except ApiException as error:
+            api_response = error.api_response()
+            if app_generation is None or api_response is None:
+                raise
+            response = api_response.response()
+            if response is None or response.status_code != 401:
+                raise
+
+            prepared = api_response.request()
+            # In-memory bodies can be replayed without rereading files or consuming streams.
+            if not isinstance(prepared, PreparedRequest) or not isinstance(prepared.body, (type(None), str, bytes)):
+                raise
+
+            retry = prepared.copy()
+            with self._auth_lock:
+                if self._auth.grant_type() != CLIENT_CREDENTIALS:
+                    raise
+                if app_generation == self._app_token_generation:
+                    self._auth.set_data({'expire_time': 0})
+                self._ensure_authentication()
+                retry.headers['Authorization'] = self._auth_header()
+            return self._client.send(retry)
 
     def get(self, url, query_params=None, headers=None, skip_auth_check=False):
         request = self._client.create_request('GET', url, query_params=query_params, headers=headers)
@@ -327,12 +374,24 @@ class Platform(Observable):
         return self.send_request(request, skip_auth_check=skip_auth_check)
 
     def _request_token(self, path='', body=None):
+        if body and body.get('grant_type') == CLIENT_CREDENTIALS and (not self._key or not self._secret):
+            raise ValueError('Client credentials login requires a client ID and client secret')
         headers = {
             'Authorization': 'Basic ' + self._api_key(),
             'Content-Type': 'application/x-www-form-urlencoded'
         }
         request = self._client.create_request('POST', path, body=body, headers=headers)
         return self.send_request(request, skip_auth_check=True)
+
+    def _store_token_response(self, response, grant_type):
+        auth_data = response.json_dict()
+        if grant_type == CLIENT_CREDENTIALS:
+            if not isinstance(auth_data, dict) or not auth_data.get('access_token'):
+                raise ValueError('Malformed OAuth response: missing access token')
+            # Replace cached user state only after parsing a usable app token.
+            auth_data = Auth().set_data({**auth_data, 'grant_type': CLIENT_CREDENTIALS}).data()
+            self._app_token_generation += 1
+        self._auth.set_data(auth_data)
 
     def _api_key(self):
         return base64encode(self._key + ':' + self._secret)

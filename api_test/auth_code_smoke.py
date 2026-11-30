@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ringcentral import SDK
 
-from ._oauth_smoke import load_user_config, run_smoke
+from ._oauth_smoke import load_user_config, renewal_requested, run_smoke
 
 
 DEFAULT_REDIRECT_URI = 'http://localhost:5000/oauth2callback'
@@ -81,6 +81,7 @@ def get_authorization_code(platform, redirect_uri, challenge):
 
 
 def main():
+    test_renewal = renewal_requested()
     server, client_id, client_secret = load_user_config()
     redirect_uri = os.getenv('RC_REDIRECT_URI') or DEFAULT_REDIRECT_URI
     platform = SDK(client_id, client_secret, server, redirect_uri=redirect_uri).platform()
@@ -91,7 +92,7 @@ def main():
         code = get_authorization_code(platform, redirect_uri, challenge)
         platform.login(code=code, verifier=verifier)
 
-    run_smoke(platform, 'Authorization-code', login)
+    run_smoke(platform, 'Authorization-code', login, test_renewal=test_renewal)
 
 
 if __name__ == '__main__':

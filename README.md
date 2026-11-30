@@ -45,7 +45,8 @@ print('User loaded ' + res.json().name)
 ### Client credentials
 
 For an app configured for the OAuth client credentials grant, call `login()` with
-no arguments. Call `login()` again when the access token expires.
+no arguments. The SDK exchanges the client ID and secret for a fresh access token
+when a request needs one. Call `platform.refresh()` to renew the token explicitly.
 
 ```py
 from ringcentral import SDK

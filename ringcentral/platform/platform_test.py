@@ -1,10 +1,13 @@
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from time import time
 from urllib.parse import parse_qs
 
 import requests_mock
 
 from .. import SDK
+from ..http.api_exception import ApiException
 from ..test import TestCase
 from .events import Events
 
@@ -99,6 +102,120 @@ class TestPlatform(TestCase):
         self.assertTrue(platform.logged_in())
         self.assertEqual('123', platform.get('/restapi/v2/accounts/~').json_dict()['id'])
         self.assertEqual('Bearer APP_TOKEN', mock.last_request.headers['Authorization'])
+
+    def app_token_mock(self, mock, access_token='APP_TOKEN'):
+        return self.add(mock, 'POST', '/restapi/oauth/token', {
+            'access_token': access_token,
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+        })
+
+    def test_restored_app_token_renews_once_for_concurrent_requests(self, mock):
+        platform = SDK('whatever', 'whatever', 'https://whatever').platform()
+        self.app_token_mock(mock)
+        platform.login()
+        platform.auth().set_data({'expire_time': time() + 30})
+
+        restored = SDK('whatever', 'whatever', 'https://whatever').platform()
+        restored.auth().set_data(platform.auth().data())
+        renewals = []
+        restored.on(Events.refreshSuccess, renewals.append)
+        token_request = self.app_token_mock(mock, 'RENEWED_APP_TOKEN')
+        self.add(mock, 'GET', '/restapi/v2/accounts/~', {'id': '123'})
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            requests = [executor.submit(restored.get, '/restapi/v2/accounts/~') for _ in range(2)]
+            self.assertEqual(['123', '123'], [request.result().json_dict()['id'] for request in requests])
+
+        self.assertEqual(1, len(renewals))
+        self.assertEqual(1, token_request.call_count)
+        self.assertEqual({'grant_type': ['client_credentials']}, parse_qs(token_request.last_request.text))
+        self.assertEqual('Basic d2hhdGV2ZXI6d2hhdGV2ZXI=', token_request.last_request.headers['Authorization'])
+        self.assertEqual(['Bearer RENEWED_APP_TOKEN'] * 2, [
+            request.headers['Authorization'] for request in mock.request_history if request.method == 'GET'
+        ])
+
+    def test_app_request_retries_after_unauthorized(self, mock):
+        platform = SDK('whatever', 'whatever', 'https://whatever').platform()
+        self.app_token_mock(mock)
+        platform.login()
+        token_request = self.app_token_mock(mock, 'RENEWED_APP_TOKEN')
+        endpoint = mock.post('https://whatever/restapi/v2/accounts/~/test', [
+            {'status_code': 401, 'json': {'message': 'Rejected token'}},
+            {'json': {'id': '123'}, 'headers': {'Content-Type': 'application/json'}},
+        ])
+
+        self.assertEqual('123', platform.post('/restapi/v2/accounts/~/test', {'example': 'body'}).json_dict()['id'])
+
+        self.assertEqual(1, token_request.call_count)
+        self.assertEqual({'grant_type': ['client_credentials']}, parse_qs(token_request.last_request.text))
+        self.assertEqual(['Bearer APP_TOKEN', 'Bearer RENEWED_APP_TOKEN'], [
+            request.headers['Authorization'] for request in endpoint.request_history
+        ])
+        self.assertEqual([{'example': 'body'}] * 2, [request.json() for request in endpoint.request_history])
+
+    def test_app_request_retries_only_once_after_unauthorized(self, mock):
+        platform = SDK('whatever', 'whatever', 'https://whatever').platform()
+        self.app_token_mock(mock)
+        platform.login()
+        token_request = self.app_token_mock(mock, 'RENEWED_APP_TOKEN')
+        endpoint = self.add(mock, 'GET', '/restapi/v2/accounts/~', {'message': 'Rejected token'}, status=401)
+
+        with self.assertRaises(ApiException):
+            platform.get('/restapi/v2/accounts/~')
+
+        self.assertEqual(1, token_request.call_count)
+        self.assertEqual(2, endpoint.call_count)
+
+    def test_app_renewal_failure_can_be_retried_on_a_later_request(self, mock):
+        platform = SDK('whatever', 'whatever', 'https://whatever').platform()
+        self.app_token_mock(mock)
+        platform.login()
+        platform.auth().set_data({'expire_time': 0})
+        errors = []
+        platform.on(Events.refreshError, errors.append)
+        token_request = self.add(mock, 'POST', '/restapi/oauth/token', {'error': 'invalid_client'}, status=401)
+        endpoint = self.add(mock, 'GET', '/restapi/v2/accounts/~', {'id': '123'})
+
+        with self.assertRaises(ApiException) as failure:
+            platform.get('/restapi/v2/accounts/~')
+
+        self.assertEqual(1, token_request.call_count)
+        self.assertFalse(endpoint.called)
+        self.assertEqual([failure.exception], errors)
+        self.assertEqual('', platform.auth().access_token())
+        self.app_token_mock(mock, 'RENEWED_APP_TOKEN')
+        self.assertEqual('123', platform.get('/restapi/v2/accounts/~').json_dict()['id'])
+        self.assertEqual('Bearer RENEWED_APP_TOKEN', endpoint.last_request.headers['Authorization'])
+
+    def test_refresh_uses_the_grant_for_the_active_session(self, mock):
+        platform = SDK('whatever', 'whatever', 'https://whatever').platform()
+        self.app_token_mock(mock)
+        platform.login()
+        self.app_token_mock(mock, 'RENEWED_APP_TOKEN')
+        self.assertEqual('RENEWED_APP_TOKEN', platform.refresh().json_dict()['access_token'])
+        self.assertEqual({'grant_type': ['client_credentials']}, parse_qs(mock.last_request.text))
+
+        self.authentication_mock(mock)
+        platform.login(jwt='jwt-token')
+        self.assertNotIn('grant_type', platform.auth().data())
+        self.refresh_mock(mock)
+        platform.refresh()
+        body = parse_qs(mock.last_request.text)
+        self.assertEqual(['refresh_token'], body['grant_type'])
+        self.assertEqual(['REFRESH_TOKEN'], body['refresh_token'])
+
+    def test_app_logout_clears_renewal_state(self, mock):
+        platform = SDK('whatever', 'whatever', 'https://whatever').platform()
+        token_request = self.app_token_mock(mock)
+        platform.login()
+        self.logout_mock(mock)
+
+        platform.logout()
+
+        self.assertFalse(platform.logged_in())
+        self.assertNotIn('grant_type', platform.auth().data())
+        self.assertEqual(1, token_request.call_count)
 
     def test_client_credentials_requires_client_id_and_secret(self, mock):
         for key, secret in [('', 'secret'), ('key', '')]:
