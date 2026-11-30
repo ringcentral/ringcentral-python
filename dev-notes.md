@@ -96,7 +96,14 @@ uv sync --locked
 
 ### Note
 
-Unit tests, including the WebSocket subscription tests, use mocks. They are deterministic and require no RingCentral credentials.
+Unit tests and the local WebSocket transport check require no RingCentral credentials.
+The transport check opens a real connection to a loopback server through the SDK.
+When changing the supported websockets range, run the WebSocket tests for each
+proposed major on CPython 3.11 and 3.14. For example, to check websockets 16.1.1:
+
+```bash
+uv run --locked --python 3.11 --with 'websockets==16.1.1' python -m unittest discover -s ringcentral/websocket -t . -p '*test.py'
+```
 
 ## Run the OAuth smoke tests
 

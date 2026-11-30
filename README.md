@@ -72,6 +72,11 @@ print(account['id'])
 
 Please refer to [demo_subscription.py](./ringcentral/demos/demo_subscription.py)
 
+The SDK supports `websockets` versions 15 through 17. `get_connection()` exposes
+the underlying `websockets` connection. To send bytes as a text frame on that
+connection, use `send(data, text=True)`. Version 17 requires `text` as a keyword.
+[websockets 17 migration notes](https://websockets.readthedocs.io/en/17.4/project/changelog.html#backwards-incompatible-changes)
+
 
 ## Send sms
 ```py

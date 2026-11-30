@@ -57,7 +57,7 @@ jobs:
               "certifi>=2026.10.19",
               "observable~=1.0.3",
               "requests==2.*",
-              "websockets==15.*",
+              "websockets<18,>=15",
           ]
           expected_classifiers = [
               "Programming Language :: Python :: 3",
