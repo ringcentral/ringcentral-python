@@ -1158,7 +1158,8 @@
 </span></pre></div>
 
 
-            <div class="docstring"><p>Register a handler to a specified event</p>
+            <div class="docstring"><p>Registers one or more handlers to a specified event.
+This method may as well be used as a decorator for the handler.</p>
 </div>
 
 
@@ -1181,7 +1182,10 @@
 </span></pre></div>
 
 
-            <div class="docstring"><p>Unregister an event or handler from an event</p>
+            <div class="docstring"><p>Unregisters a whole event (if no handlers are given) or one
+or more handlers from an event.
+Raises EventNotFound when the given event isn't registered.
+Raises HandlerNotFound when a given handler isn't registered.</p>
 </div>
 
 
@@ -1216,7 +1220,9 @@
                             <div class="inherited">
                                 <h5>Inherited Members</h5>
                                 <dl>
-                                    <div><dt>observable.core.Observable</dt>                <dd id="FakeWebSocketClient.events" class="variable">events</dd>
+                                    <div><dt>observable.core.Observable</dt>                <dd id="FakeWebSocketClient.get_all_handlers" class="function">get_all_handlers</dd>
+                <dd id="FakeWebSocketClient.get_handlers" class="function">get_handlers</dd>
+                <dd id="FakeWebSocketClient.is_registered" class="function">is_registered</dd>
                 <dd id="FakeWebSocketClient.once" class="function">once</dd>
                 <dd id="FakeWebSocketClient.trigger" class="function">trigger</dd>
 </div>

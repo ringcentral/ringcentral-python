@@ -98,7 +98,7 @@
 
                         <div class="pdoc-code codehilite"><pre><span></span><span id="L-1"><a href="#L-1"><span class="linenos">  1</span></a><span class="ch">#!/usr/bin/env python</span>
 </span><span id="L-2"><a href="#L-2"><span class="linenos">  2</span></a><span class="c1"># encoding: utf-8</span>
-</span><span id="L-3"><a href="#L-3"><span class="linenos">  3</span></a><span class="kn">from</span><span class="w"> </span><span class="nn">observable</span><span class="w"> </span><span class="kn">import</span> <span class="n">Observable</span>
+</span><span id="L-3"><a href="#L-3"><span class="linenos">  3</span></a><span class="kn">from</span><span class="w"> </span><span class="nn">.._observable</span><span class="w"> </span><span class="kn">import</span> <span class="n">Observable</span>
 </span><span id="L-4"><a href="#L-4"><span class="linenos">  4</span></a><span class="kn">import</span><span class="w"> </span><span class="nn">websockets</span>
 </span><span id="L-5"><a href="#L-5"><span class="linenos">  5</span></a><span class="kn">from</span><span class="w"> </span><span class="nn">.web_socket_subscription</span><span class="w"> </span><span class="kn">import</span> <span class="n">WebSocketSubscription</span>
 </span><span id="L-6"><a href="#L-6"><span class="linenos">  6</span></a><span class="kn">from</span><span class="w"> </span><span class="nn">.events</span><span class="w"> </span><span class="kn">import</span> <span class="n">WebSocketEvents</span>
@@ -456,7 +456,7 @@
 <div class="attr class">
             
     <span class="def">class</span>
-    <span class="name">WebSocketClient</span><wbr>(<span class="base">observable.core.Observable</span>):
+    <span class="name">WebSocketClient</span><wbr>(<span class="base"><a href="../_observable.html#Observable">ringcentral._observable.Observable</a></span>):
 
                 <label class="view-source-button" for="WebSocketClient-view-source"><span>View Source</span></label>
 
@@ -802,7 +802,7 @@
 </span></pre></div>
 
 
-            <div class="docstring"><p>Event system for python</p>
+            <div class="docstring"><p>Keep the SDK's callback behavior on observable 1.x.</p>
 </div>
 
 
@@ -1466,10 +1466,14 @@
                             <div class="inherited">
                                 <h5>Inherited Members</h5>
                                 <dl>
-                                    <div><dt>observable.core.Observable</dt>                <dd id="WebSocketClient.events" class="variable">events</dd>
+                                    <div><dt><a href="../_observable.html#Observable">ringcentral._observable.Observable</a></dt>                <dd id="WebSocketClient.events" class="variable"><a href="../_observable.html#Observable.events">events</a></dd>
+                <dd id="WebSocketClient.off" class="function"><a href="../_observable.html#Observable.off">off</a></dd>
+                <dd id="WebSocketClient.once" class="function"><a href="../_observable.html#Observable.once">once</a></dd>
+</div>
+            <div><dt>observable.core.Observable</dt>                <dd id="WebSocketClient.get_all_handlers" class="function">get_all_handlers</dd>
+                <dd id="WebSocketClient.get_handlers" class="function">get_handlers</dd>
+                <dd id="WebSocketClient.is_registered" class="function">is_registered</dd>
                 <dd id="WebSocketClient.on" class="function">on</dd>
-                <dd id="WebSocketClient.off" class="function">off</dd>
-                <dd id="WebSocketClient.once" class="function">once</dd>
 </div>
                                 </dl>
                             </div>
