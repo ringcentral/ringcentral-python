@@ -26,7 +26,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - Apps configured for the OAuth client credentials grant can call `login()` without arguments.
 - This release carries forward the 0.9.3 certificate bundle fix by requiring `certifi>=2026.10.19`.
 - Installation requires Requests 2.33.0 or later and urllib3 2.8.0 or later within their 2.x series to pick up security fixes in existing environments.
-- Development and release checks use a locked uv environment.
+- Development defaults to Python 3.15. Development and release checks use a locked uv environment.
 
 ### Earlier releases
 
