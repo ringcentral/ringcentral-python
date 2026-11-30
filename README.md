@@ -16,13 +16,24 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 
 ## Important change logs
 
+### 1.0.0
+
+- The SDK requires CPython 3.11 or later.
+- WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
+- The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
+- Apps configured for the OAuth client credentials grant can call `login()` without arguments.
+- This release carries forward the 0.9.3 certificate bundle fix by requiring `certifi>=2026.10.19`.
+- Development and release checks use a locked uv environment.
+
+### Earlier releases
+
 - In version 0.9.0, we removed PubNub support. If you need subscription to events, please use WebSocket instead. Please refer to [demo_subscription.py](./ringcentral/demos/demo_subscription.py) for more information.
   - If you still need PubNub support, please use version 0.8.x.
 
 
 ## Installation
 
-This SDK is tested against Python 3.11 so we recommend [installing using it with Python 3.11 or newer](https://www.python.org/downloads/)
+This SDK requires [CPython 3.11 or later](https://www.python.org/downloads/).
 
 ```sh
 $ pip3 install ringcentral

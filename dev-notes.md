@@ -148,16 +148,72 @@ The WebSocket subscription demo (`demo_subscription.py`) requires an application
 
 ## Release
 
-Release is done by GitHub Action once a tag is pushed to the remote repo.
+### Verify the release candidate
 
-GitHub Action runs the following commands to release:
+After the integrated checks pass, use a clean checkout of the tested commit on
+`master`. Confirm that the README and release notes describe the changes in that
+commit. Set the intended tag below and build both artifacts into a fresh directory.
 
+```sh
+release_version=1.0.0
+release_commit=$(git rev-parse HEAD) &&
+release_dist=$(mktemp -d) &&
+uv sync --locked --python 3.11 &&
+uv build --no-sources --out-dir "$release_dist" &&
+uv run --locked twine check "$release_dist"/* &&
+uv run --locked python -E - "$release_version" "$release_dist" <<'PY'
+import sys
+from email.parser import BytesParser
+from pathlib import Path
+from tarfile import open as open_tar
+from zipfile import ZipFile
+
+version, directory = sys.argv[1:]
+dist = Path(directory)
+stem = f"ringcentral-{version}"
+wheel_path, = dist.glob(f"{stem}-*.whl")
+sdist_path = dist / f"{stem}.tar.gz"
+
+with ZipFile(wheel_path) as wheel, open_tar(sdist_path, "r:gz") as sdist:
+    wheel_metadata = wheel.read(f"{stem}.dist-info/METADATA")
+    with sdist.extractfile(f"{stem}/PKG-INFO") as source_metadata:
+        for path, contents in ((wheel_path, wheel_metadata), (sdist_path, source_metadata.read())):
+            metadata = BytesParser().parsebytes(contents)
+            assert metadata["Name"] == "ringcentral", path
+            assert metadata["Version"] == version, (path, metadata["Version"])
+            assert metadata["Requires-Python"] == ">=3.11", path
+            assert "certifi>=2026.10.19" in metadata.get_all("Requires-Dist", []), path
+            print(f"Verified {path.name} ({metadata['Version']})")
+PY
 ```
-uv build --no-sources
-uv run --locked twine upload dist/*
+
+### Publish and verify
+
+After the maintainer authorizes publication, create the tag on the verified
+commit. Before pushing it, confirm that it resolves to the commit you built.
+If you start a new shell, restore the intended version and the original commit
+SHA as `release_version` and `release_commit`.
+
+```sh
+tag_commit=$(git rev-parse --verify "refs/tags/${release_version:?}^{commit}") &&
+test "$tag_commit" = "${release_commit:?}"
 ```
 
-If you want to release it from your laptop, you need to have a ~/.pypirc file like this:
+Pushing the verified tag triggers the GitHub Actions release workflow. It runs
+the tests, rebuilds both distributions with `uv build --no-sources`, and uploads
+them using Twine. Once it succeeds, confirm that the wheel and source distribution
+are both on the [PyPI release page](https://pypi.org/project/ringcentral/#history).
+Check a fresh install from PyPI outside the repository.
+
+```sh
+(
+  cd "$release_dist"
+  uv run --no-project --isolated --python 3.11 --with "ringcentral==$release_version" \
+    python -c 'from importlib.metadata import version; import ringcentral; print(version("ringcentral"))'
+)
+```
+
+For an authorized manual upload, configure Twine in `~/.pypirc`:
 
 ```
 [distutils]
@@ -169,9 +225,8 @@ username = __token__
 password = pypi-<your-token>
 ```
 
-Then run the same release commands locally:
+Upload the verified artifacts through Twine:
 
 ```
-uv build --no-sources
-uv run --locked twine upload dist/*
+uv run --locked twine upload "$release_dist"/*
 ```
