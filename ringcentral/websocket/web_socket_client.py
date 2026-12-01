@@ -8,6 +8,9 @@ import json
 import asyncio
 import uuid
 from contextlib import suppress
+from contextvars import ContextVar
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from weakref import WeakSet
 
 
 _CONNECTION_DETAILS_TIMEOUT = 10
@@ -15,6 +18,7 @@ _WEBSOCKET_TOKEN_ENDPOINT = "/restapi/oauth/wstoken"
 
 
 _READINESS_TIMEOUT = 10
+_subscription_write = ContextVar("_subscription_write", default=None)
 
 
 class WebSocketClient(Observable):
@@ -22,11 +26,15 @@ class WebSocketClient(Observable):
         Observable.__init__(self)
         self._platform = platform
         self._web_socket = None
+        self._recovery_token = None
+        self._session_generation = 0
         self._done = False
         self._ready_since = None
         self._readiness_waiters = {}
         self._heartbeat_task = None
+        self._retiring_socket_tasks = set()
         self._subscription = None
+        self._session_subscriptions = WeakSet()
 
     async def create_new_connection(self):
         """
@@ -125,13 +133,21 @@ class WebSocketClient(Observable):
         """
         return await self._open_connection(ws_uri, ws_access_token, WebSocketEvents.createConnectionError)
 
-    async def _open_connection(self, ws_uri, ws_access_token, setup_error_event):
+    async def _open_connection(
+        self, ws_uri, ws_access_token, setup_error_event, recovery_token=None, recovery_generation=None
+    ):
         websocket = None
         connection_info = None
         try:
-            websocket = await websockets.connect(
-                f"{ws_uri}?access_token={ws_access_token}"
-            )
+            uri = urlsplit(ws_uri)
+            query = [
+                (name, value) for name, value in parse_qsl(uri.query, keep_blank_values=True)
+                if name not in ("access_token", "wsc")
+            ]
+            query.append(("access_token", ws_access_token))
+            if recovery_token is not None:
+                query.append(("wsc", recovery_token))
+            websocket = await websockets.connect(urlunsplit(uri._replace(query=urlencode(query))))
             async with asyncio.timeout(_CONNECTION_DETAILS_TIMEOUT):
                 connection_message = await websocket.recv()
             connection_details = json.loads(connection_message)
@@ -143,12 +159,19 @@ class WebSocketClient(Observable):
             ):
                 raise ValueError("Expected an initial WebSocket ConnectionDetails frame")
 
+            if recovery_generation is not None and recovery_generation != self._session_generation:
+                raise RuntimeError("WebSocket session changed while recovery was in progress")
+
+            previous = self._web_socket
+            self._apply_connection_details(connection_details, recovery_token)
             self._done = False
             connection_info = {
                 "connection": websocket,
                 "connection_details": connection_message,
             }
             self._web_socket = connection_info
+            if previous is not None and previous["connection"] is not websocket:
+                self._retire_socket(previous["connection"])
             self._is_ready = True
             self.trigger(WebSocketEvents.connectionCreated, self)
         except (Exception, asyncio.CancelledError) as error:
@@ -157,7 +180,7 @@ class WebSocketClient(Observable):
                 self._web_socket = None
             try:
                 if websocket is not None:
-                    await self._close_failed_setup_socket(websocket)
+                    await self._close_socket(websocket)
             finally:
                 if not isinstance(error, asyncio.CancelledError):
                     self._report_setup_error(setup_error_event, error)
@@ -166,28 +189,61 @@ class WebSocketClient(Observable):
         # heartbeat every 10 minutes
         async def timer_function():
             while True:
-                if self._done:
+                if self._web_socket is not connection_info or self._done:
                     timer.cancel()
                     break
                 await asyncio.sleep(600)
-                await self.send_message([{"type": "Heartbeat", "messageId": str(uuid.uuid4())}])
+                if self._web_socket is connection_info and not self._done:
+                    await self.send_message([{"type": "Heartbeat", "messageId": str(uuid.uuid4())}])
         timer = asyncio.create_task(timer_function())
         self._heartbeat_task = timer
 
         try:
             await asyncio.sleep(0)
-            while True:
+            while self._web_socket is connection_info:
                 message = await websocket.recv()
-                self.trigger(WebSocketEvents.receiveMessage, message)
-                await asyncio.sleep(0)
+                if self._web_socket is connection_info:
+                    self.trigger(WebSocketEvents.receiveMessage, message)
+                    await asyncio.sleep(0)
         except Exception as e:
-            if not self._done:
+            if self._web_socket is connection_info and not self._done:
                 self.trigger(WebSocketEvents.receiveMessageError, e)
         finally:
-            self._is_ready = False
+            if self._web_socket is connection_info:
+                self._is_ready = False
             timer.cancel()
 
-    async def _close_failed_setup_socket(self, websocket):
+    def _apply_connection_details(self, details, recovery_token):
+        body = details[1] if len(details) > 1 else None
+        recovered = (
+            recovery_token is not None
+            and isinstance(body, dict)
+            and body.get("recoveryState") == "Successful"
+        )
+        connection_token = details[0].get("wsc")
+        token = connection_token.get("token") if isinstance(connection_token, dict) else None
+        self._recovery_token = recovery_token if recovered else None
+        if isinstance(token, str) and token:
+            self._recovery_token = token
+
+        if recovered:
+            for subscription in self._session_subscriptions:
+                subscription._reconcile_after_recovery()
+        else:
+            if self._session_generation:
+                for subscription in self._session_subscriptions:
+                    subscription.reset()
+            self._session_generation += 1
+
+    def _retire_socket(self, websocket):
+        task = asyncio.create_task(self._close_socket(websocket))
+        self._retiring_socket_tasks.add(task)
+        task.add_done_callback(self._retiring_socket_tasks.discard)
+
+    def _track_subscription(self, subscription):
+        self._session_subscriptions.add(subscription)
+
+    async def _close_socket(self, websocket):
         async def close():
             with suppress(Exception):
                 await websocket.close()
@@ -282,13 +338,28 @@ class WebSocketClient(Observable):
     async def recover_connection(self):
         """Reconnect and report setup failures through recoverConnectionError.
 
-        The WebSocket token is fetched off the event loop, with SDK callbacks on that loop.
-        The opened socket is closed if waiting for the initial ConnectionDetails frame fails,
-        exceeds 10 seconds, or is cancelled. The original error or cancellation
-        propagates to the calling task.
+        The client requests a fresh WebSocket access token off the event loop and
+        sends the saved connection recovery token when available. SDK callbacks
+        run on the event loop. The recovery outcome is applied before
+        connectionCreated. A recovered session retains confirmed subscriptions.
+        A fresh session clears their state so the application can subscribe again.
+
+        A possibly transmitted subscription request has up to 10 seconds after
+        successful recovery to receive its confirmation. An unresolved request
+        reports an unknown outcome through its subscription error event. The
+        application can reconcile the server state before deciding whether to retry.
+
+        The opened socket is closed if waiting for the initial ConnectionDetails
+        frame fails, exceeds 10 seconds, or is cancelled. The original error or
+        cancellation propagates to the calling task.
         """
+        recovery_token = self._recovery_token
+        recovery_generation = self._session_generation
         ws_uri, ws_access_token = await self._get_connection_parameters(WebSocketEvents.recoverConnectionError)
-        return await self._open_connection(ws_uri, ws_access_token, WebSocketEvents.recoverConnectionError)
+        return await self._open_connection(
+            ws_uri, ws_access_token, WebSocketEvents.recoverConnectionError,
+            recovery_token=recovery_token, recovery_generation=recovery_generation,
+        )
 
     @property
     def _is_ready(self):
@@ -344,10 +415,31 @@ class WebSocketClient(Observable):
         """
         try:
             await self._wait_until_ready()
-            await self.get_connection().send(json.dumps(message))
+            send = self.get_connection().send
+            payload = json.dumps(message)
+            write = _subscription_write.get()
+            if write is not None:
+                client, message_id, before_send = write
+                if (
+                    client is self
+                    and isinstance(message, (list, tuple))
+                    and message
+                    and isinstance(message[0], dict)
+                    and message[0].get("messageId") == message_id
+                ):
+                    before_send()
+            await send(payload)
         except Exception as e:
             self.trigger(WebSocketEvents.sendMessageError, e)
             raise
+
+    async def _send_subscription_message(self, request, before_send):
+        # The public send override can delegate to the normal transport guard.
+        token = _subscription_write.set((self, request[0]["messageId"], before_send))
+        try:
+            await self.send_message(request)
+        finally:
+            _subscription_write.reset(token)
 
     async def create_subscription(self, events):
         """
@@ -366,18 +458,21 @@ class WebSocketClient(Observable):
                 - Rejects a call while a subscription creation is already in progress with "WebSocket subscription creation is already in progress; wait for subscriptionCreated or createSubscriptionError before retrying".
                 - Rejects a call after a subscription has been created with "A WebSocket subscription already exists; use update_subscription() to change its events or remove_subscription() before creating another".
                 - Rejections are delivered through the createSubscriptionError event and raised to the caller.
-                - Waits for connection readiness before checking subscription state and registering a request. A readiness timeout triggers connectionNotReady without submitting a request.
+                - Waits for connection readiness before checking subscription state and registering a request. A readiness timeout triggers connectionNotReady without submitting a request. A session change invalidates a waiting request.
         """
         try:
             if not events or len(events) == 0:
                 raise Exception("Events are undefined")
 
+            generation = self._session_generation
             await self._wait_until_ready()
+            if generation and self._session_generation != generation:
+                raise RuntimeError("WebSocket session changed before the subscription request could be sent")
             if self._subscription is None:
                 self._subscription = WebSocketSubscription(self)
             subscription = self._subscription
 
-            if subscription._pending_creation_message_id is not None:
+            if subscription._operation_pending() and subscription.get_subscription_info() is None:
                 raise Exception("WebSocket subscription creation is already in progress; wait for subscriptionCreated or createSubscriptionError before retrying")
             if subscription.get_subscription_info() is not None:
                 raise Exception("A WebSocket subscription already exists; use update_subscription() to change its events or remove_subscription() before creating another")
@@ -405,7 +500,7 @@ class WebSocketClient(Observable):
             Note:
                 - Updates the specified WebSocket subscription with the new events provided.
                 - If the update is successful, returns the updated WebSocket subscription.
-                - If an error occurs during the update process, triggers the updateSubscriptionError event and raises an exception.
+                - If sending fails, triggers updateSubscriptionError and raises the original error. After recovery, an uncertain pending update may report a separate unknown-outcome error.
         """
         try:
             await subscription.update(events)
@@ -427,7 +522,7 @@ class WebSocketClient(Observable):
             Note:
                 - Removes the specified WebSocket subscription.
                 - If the removal is successful, the subscription is effectively unsubscribed from the events it was subscribed to.
-                - If an error occurs during the removal process, triggers the removeSubscriptionError event and raises an exception.
+                - If sending fails, triggers removeSubscriptionError and raises the original error. After recovery, an uncertain pending removal may report a separate unknown-outcome error.
         """
         try:
             await subscription.remove()

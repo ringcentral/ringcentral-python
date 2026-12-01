@@ -21,6 +21,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
 - WebSocket setup waits up to 10 seconds for the initial `ConnectionDetails` frame and closes the newly opened socket if setup times out, fails, or is cancelled.
 - Initial WebSocket connections and recovery fetch their tokens off the event loop. SDK callbacks, including OAuth refresh callbacks, still run on that loop.
+- WebSocket recovery uses the saved connection token, keeps confirmed subscriptions when RingCentral restores the session, and reports interrupted requests with unknown outcomes through their subscription error events.
 - WebSocket sends and subscription creation wait up to 10 seconds per call for a ready connection. On expiry, the SDK emits `connectionNotReady` and raises `TimeoutError` before sending. See [Subscribing for server events](#subscribing-for-server-events) for retry behavior.
 - The SDK supports `websockets` versions 15 through 17. See [Subscribing for server events](#subscribing-for-server-events) if you use the underlying connection directly.
 - Upgraded to `observable` 1.x while preserving SDK callback registration and dispatch behavior.
@@ -113,6 +114,21 @@ Each call to `send_message()` or `create_subscription()` waits up to 10 seconds
 for the connection to become ready. On expiry, the SDK emits `connectionNotReady`
 and raises `TimeoutError` before sending anything. Once ready, the SDK attempts
 the send once. The caller decides whether to retry after a send error.
+
+After a disconnect, call `recover_connection()` to try to restore the previous
+session. The SDK applies the result before emitting `connectionCreated`.
+Successful recovery retains confirmed subscriptions and gives possibly
+transmitted create, update, and remove requests up to 10 seconds for a matching
+confirmation. The SDK never replays those requests. When the outcome remains
+unknown, the SDK reports it through `createSubscriptionError`,
+`updateSubscriptionError`, or `removeSubscriptionError` and keeps the last
+confirmed subscription state. Check the server state before retrying.
+
+If RingCentral lost the previous session or there is no recovery token, the
+connection starts a fresh session. Call `create_subscription()` again after
+`connectionCreated`. The original server frame is available as
+`get_connection_info()["connection_details"]`. During a recovery attempt, its
+body reports RingCentral's `recoveryState`. [RingCentral WebSocket recovery guide](https://developers.ringcentral.com/guide/notifications/websockets/session-recovery)
 
 The SDK supports `websockets` versions 15 through 17. `get_connection()` exposes
 the underlying `websockets` connection. To send bytes as a text frame on that

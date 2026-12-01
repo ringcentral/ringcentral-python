@@ -5,7 +5,7 @@ import threading
 import unittest
 import uuid
 from unittest import mock
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from requests import Response, Session
 from requests.exceptions import ReadTimeout
@@ -91,6 +91,7 @@ class FlakySendWebSocket(FakeWebSocket):
         if self._send_error is not None:
             error = self._send_error
             self._send_error = None
+            await FakeWebSocket.send(self, message)
             raise error
         await FakeWebSocket.send(self, message)
 
@@ -110,11 +111,17 @@ EVENT_FILTERS = ["/restapi/v1.0/account/~/extension/~/presence"]
 OTHER_FILTERS = ["/restapi/v1.0/account/~/extension/~/message-store"]
 
 
-def connection_details_frame():
-    return json.dumps([{"type": "ConnectionDetails", "status": 200}, {}])
+def connection_details_frame(token=None, recovery_state=None):
+    header = {"type": "ConnectionDetails", "status": 200}
+    if token is not None:
+        header["wsc"] = {"sequence": 1, "token": token}
+    body = {"creationTime": "2026-12-01T12:00:00Z", "recoveryTimeout": 30, "recoveryBufferSize": 100}
+    if recovery_state is not None:
+        body["recoveryState"] = recovery_state
+    return json.dumps([header, body])
 
 
-def subscription_creation_frame(message_id, status=200):
+def subscription_creation_frame(message_id, status=200, event_filters=EVENT_FILTERS):
     return json.dumps([
         {
             "type": "ClientRequest",
@@ -125,7 +132,7 @@ def subscription_creation_frame(message_id, status=200):
             "uri": "/restapi/v1.0/subscription/fake-subscription",
             "id": "fake-subscription",
             "status": "Active",
-            "eventFilters": EVENT_FILTERS,
+            "eventFilters": event_filters,
             "deliveryMode": {"transportType": "WebSocket"},
         },
     ])
@@ -157,6 +164,386 @@ def server_notification_frame():
 class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.client = WebSocketClient(FakePlatform())
+
+    async def test_recovery_uses_fresh_access_token_and_latest_connection_token(self):
+        sockets = [FakeWebSocket(), FakeWebSocket(), FakeWebSocket()]
+        dial = mock.AsyncMock(side_effect=sockets)
+        tokens = [
+            FakeResponse({"uri": "wss://fake-websocket", "ws_access_token": token})
+            for token in ("initial access", "first recovery access", "second recovery access")
+        ]
+        with (
+            mock.patch("websockets.connect", dial),
+            mock.patch.object(FakePlatform, "post", side_effect=tokens),
+        ):
+            first = await self.start_connection(
+                self.client.create_new_connection(), sockets[0], connection_details_frame("old+/=")
+            )
+            created = RecordingHandler()
+            self.client.on(WebSocketEvents.subscriptionCreated, created)
+            await self.client.create_subscription(EVENT_FILTERS)
+            await self.deliver_creation_response(sockets[0])
+            await self.wait_until(lambda: bool(created.calls))
+            subscription = created.calls[0][0]
+            confirmed = subscription.get_subscription_info()
+            await self.stop_receive_loop(first)
+
+            second = await self.start_connection(
+                self.client.recover_connection(), sockets[1], connection_details_frame("new+/=", "Successful")
+            )
+            self.assertEqual(subscription.get_subscription_info(), confirmed)
+            await self.stop_receive_loop(second)
+            await self.start_connection(
+                self.client.recover_connection(), sockets[2], connection_details_frame("newest", "Successful")
+            )
+            self.assertEqual(subscription.get_subscription_info(), confirmed)
+
+        queries = [parse_qs(urlsplit(call.args[0]).query) for call in dial.call_args_list]
+        self.assertEqual(queries, [
+            {"access_token": ["initial access"]},
+            {"access_token": ["first recovery access"], "wsc": ["old+/="]},
+            {"access_token": ["second recovery access"], "wsc": ["new+/="]},
+        ])
+        self.assertEqual(sockets[1].sent, [])
+        self.assertEqual(sockets[2].sent, [])
+
+    async def test_lost_session_invalidates_queued_subscription_operations(self):
+        for method in ("create_subscription", "update_subscription", "remove_subscription"):
+            with self.subTest(method=method):
+                self.client = WebSocketClient(FakePlatform())
+                old_socket, new_socket = FakeWebSocket(), FakeWebSocket()
+                with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[old_socket, new_socket])):
+                    first = await self.start_connection(
+                        self.client.create_new_connection(), old_socket, connection_details_frame("old")
+                    )
+                    subscription = None
+                    if method != "create_subscription":
+                        subscription = await self.confirm_subscription(old_socket)
+                    await old_socket.close()
+                    await first
+
+                    if method == "create_subscription":
+                        args = (EVENT_FILTERS,)
+                    elif method == "update_subscription":
+                        args = (subscription, OTHER_FILTERS)
+                    else:
+                        args = (subscription,)
+                    operation = asyncio.create_task(getattr(self.client, method)(*args))
+                    await asyncio.sleep(0)
+                    self.assertFalse(operation.done())
+
+                    state_at_readiness = []
+                    self.client.on(
+                        WebSocketEvents.connectionCreated,
+                        lambda _: state_at_readiness.append(
+                            subscription.get_subscription_info() if subscription is not None else None
+                        ),
+                    )
+                    await self.start_connection(
+                        self.client.recover_connection(), new_socket, connection_details_frame("new", "Failed")
+                    )
+                    with self.assertRaisesRegex(RuntimeError, "session changed"):
+                        await operation
+
+                    self.assertEqual(state_at_readiness, [None])
+                    self.assertEqual(new_socket.sent, [])
+                    await self.client.create_subscription(OTHER_FILTERS)
+                    request = json.loads(new_socket.sent[0])
+                    self.assertEqual(request[0]["method"], "POST")
+                    self.assertEqual(request[1]["eventFilters"], OTHER_FILTERS)
+
+    async def test_late_confirmations_after_recovery_commit_each_operation_once(self):
+        cases = (
+            ("POST", WebSocketEvents.subscriptionCreated),
+            ("PUT", WebSocketEvents.subscriptionUpdated),
+            ("DELETE", WebSocketEvents.subscriptionRemoved),
+        )
+        for method, event in cases:
+            with self.subTest(method=method):
+                self.client = WebSocketClient(FakePlatform())
+                old_socket, new_socket = FakeWebSocket(), FakeWebSocket()
+                with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[old_socket, new_socket])):
+                    first = await self.start_connection(
+                        self.client.create_new_connection(), old_socket, connection_details_frame("old")
+                    )
+                    subscription = await self.start_subscription_operation(old_socket, method)
+                    confirmed = subscription.get_subscription_info() if subscription is not None else None
+                    completed = RecordingHandler()
+                    self.client.on(event, completed)
+                    request = json.loads(old_socket.sent[-1])
+                    self.assertEqual(request[0]["method"], method)
+
+                    await old_socket.close()
+                    await first
+                    await self.start_connection(
+                        self.client.recover_connection(), new_socket, connection_details_frame("new", "Successful")
+                    )
+                    self.assertEqual(completed.calls, [])
+                    if subscription is not None:
+                        self.assertEqual(subscription.get_subscription_info(), confirmed)
+
+                    confirmation = self.confirmation_for(request)
+                    new_socket.push(confirmation)
+                    new_socket.push(confirmation)
+                    await self.wait_until_frames_delivered(new_socket)
+                    self.assertEqual(len(completed.calls), 1)
+                    self.assertEqual(new_socket.sent, [])
+                    if method == "POST":
+                        self.assertEqual(completed.calls[0][0].get_subscription_info()[1]["id"], "fake-subscription")
+                    elif method == "PUT":
+                        self.assertEqual(subscription.get_subscription_info()[1]["eventFilters"], OTHER_FILTERS)
+                    else:
+                        self.assertIsNone(subscription.get_subscription_info())
+
+    async def test_missing_confirmations_report_unknown_and_allow_next_operation(self):
+        cases = (
+            ("POST", WebSocketEvents.createSubscriptionError, WebSocketEvents.subscriptionCreated),
+            ("PUT", WebSocketEvents.updateSubscriptionError, WebSocketEvents.subscriptionUpdated),
+            ("DELETE", WebSocketEvents.removeSubscriptionError, WebSocketEvents.subscriptionRemoved),
+        )
+        for method, error_event, success_event in cases:
+            with self.subTest(method=method):
+                self.client = WebSocketClient(FakePlatform())
+                old_socket, new_socket = FakeWebSocket(), FakeWebSocket()
+                with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[old_socket, new_socket])):
+                    first = await self.start_connection(
+                        self.client.create_new_connection(), old_socket, connection_details_frame("old")
+                    )
+                    subscription = await self.start_subscription_operation(old_socket, method)
+                    confirmed = subscription.get_subscription_info() if subscription is not None else None
+                    failed, completed = RecordingHandler(), RecordingHandler()
+                    self.client.on(error_event, failed)
+                    self.client.on(success_event, completed)
+                    request = json.loads(old_socket.sent[-1])
+
+                    await old_socket.close()
+                    await first
+                    with self.control_loop_time() as advance:
+                        await self.start_connection(
+                            self.client.recover_connection(), new_socket, connection_details_frame("new", "Successful")
+                        )
+                        self.assertEqual(failed.calls, [])
+                        advance(11)
+                        await self.wait_until(lambda: bool(failed.calls))
+
+                    self.assertEqual(len(failed.calls), 1)
+                    self.assertIsInstance(failed.calls[0][0], TimeoutError)
+                    self.assertIn("outcome is unknown", str(failed.calls[0][0]))
+                    self.assertEqual(completed.calls, [])
+                    self.assertEqual(new_socket.sent, [])
+                    if subscription is not None:
+                        self.assertEqual(subscription.get_subscription_info(), confirmed)
+
+                    if subscription is None:
+                        await self.client.create_subscription(OTHER_FILTERS)
+                    else:
+                        await self.client.update_subscription(subscription, EVENT_FILTERS)
+                    retry = json.loads(new_socket.sent[0])
+                    self.assertNotEqual(retry[0]["messageId"], request[0]["messageId"])
+
+                    new_socket.push(self.confirmation_for(request))
+                    await self.wait_until_frames_delivered(new_socket)
+                    self.assertEqual(completed.calls, [])
+                    if subscription is not None:
+                        self.assertEqual(subscription.get_subscription_info(), confirmed)
+
+    async def test_reconnect_without_a_recovery_token_clears_confirmed_and_pending_state(self):
+        old_socket, fresh_socket = FakeWebSocket(), FakeWebSocket()
+        dial = mock.AsyncMock(side_effect=[old_socket, fresh_socket])
+        with mock.patch("websockets.connect", dial):
+            first = await self.start_connection(
+                self.client.create_new_connection(), old_socket, connection_details_frame()
+            )
+            subscription = await self.confirm_subscription(old_socket)
+            await self.client.update_subscription(subscription, OTHER_FILTERS)
+            await old_socket.close()
+            await first
+
+            await self.start_connection(
+                self.client.recover_connection(), fresh_socket, connection_details_frame("new")
+            )
+            self.assertNotIn("wsc", parse_qs(urlsplit(dial.call_args.args[0]).query))
+            self.assertIsNone(subscription.get_subscription_info())
+            self.assertEqual(fresh_socket.sent, [])
+            await self.client.create_subscription(OTHER_FILTERS)
+            self.assertEqual(json.loads(fresh_socket.sent[0])[0]["method"], "POST")
+
+    async def test_superseded_receiver_cannot_dispatch_or_clear_new_connection_readiness(self):
+        old_socket, new_socket = FakeWebSocket(), FakeWebSocket()
+        received = RecordingHandler()
+        self.client.on(WebSocketEvents.receiveMessage, received)
+        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[old_socket, new_socket])):
+            first = await self.start_connection(
+                self.client.create_new_connection(), old_socket, connection_details_frame("old")
+            )
+            self.client.on(WebSocketEvents.connectionCreated, lambda _: old_socket.push(server_notification_frame()))
+            await self.start_connection(
+                self.client.recover_connection(), new_socket, connection_details_frame("new", "Successful")
+            )
+            await asyncio.wait_for(first, 2)
+            await self.wait_until(lambda: old_socket.closed)
+            self.assertEqual(received.calls, [])
+            await asyncio.wait_for(self.client.send_message({"type": "Heartbeat"}), 2)
+            self.assertEqual(old_socket.sent, [])
+            self.assertEqual([json.loads(message) for message in new_socket.sent], [{"type": "Heartbeat"}])
+
+    async def test_lost_session_resets_state_after_failed_setup_observer(self):
+        original, failed_setup, fresh = (FakeWebSocket() for _ in range(3))
+        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[original, failed_setup, fresh])):
+            first = await self.start_connection(
+                self.client.create_new_connection(), original, connection_details_frame("old")
+            )
+            subscription = await self.confirm_subscription(original)
+            await original.close()
+            await first
+
+            observer = RecordingHandler(RuntimeError("setup observer failed"))
+            self.client.on(WebSocketEvents.connectionCreated, observer)
+            failed_setup.push(connection_details_frame("refreshed", "Successful"))
+            with self.assertRaisesRegex(RuntimeError, "setup observer failed"):
+                await self.client.recover_connection()
+            self.assertTrue(failed_setup.closed)
+            self.client.off(WebSocketEvents.connectionCreated, observer)
+
+            await self.start_connection(
+                self.client.recover_connection(), fresh, connection_details_frame("fresh", "Failed")
+            )
+            self.assertIsNone(subscription.get_subscription_info())
+            await self.client.create_subscription(OTHER_FILTERS)
+            self.assertEqual(json.loads(fresh.sent[0])[0]["method"], "POST")
+
+    async def test_lost_session_allows_subscribe_after_public_receive_handlers_were_removed(self):
+        original, fresh = FakeWebSocket(), FakeWebSocket()
+        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[original, fresh])):
+            first = await self.start_connection(
+                self.client.create_new_connection(), original, connection_details_frame("old")
+            )
+            subscription = await self.confirm_subscription(original)
+            self.client.off(WebSocketEvents.receiveMessage)
+            await original.close()
+            await first
+
+            await self.start_connection(
+                self.client.recover_connection(), fresh, connection_details_frame("fresh", "Failed")
+            )
+            self.assertIsNone(subscription.get_subscription_info())
+            created = RecordingHandler()
+            self.client.on(WebSocketEvents.subscriptionCreated, created)
+            await self.client.create_subscription(OTHER_FILTERS)
+            await self.deliver_creation_response(fresh)
+            await self.wait_until(lambda: bool(created.calls))
+            self.assertEqual(len(created.calls), 1)
+
+    async def test_subscription_uses_public_send_override_and_rechecks_before_delegated_write(self):
+        delegated, allow_write = asyncio.Event(), asyncio.Event()
+        overridden = []
+
+        class CustomClient(WebSocketClient):
+            async def send_message(self, message):
+                method = message[0]["method"]
+                overridden.append(method)
+                if method == "PUT":
+                    delegated.set()
+                    await allow_write.wait()
+                await super().send_message([dict(message[0]), *message[1:]])
+
+        self.client = CustomClient(FakePlatform())
+        original, fresh = FakeWebSocket(), FakeWebSocket()
+        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[original, fresh])):
+            first = await self.start_connection(
+                self.client.create_new_connection(), original, connection_details_frame("old")
+            )
+            subscription = await self.confirm_subscription(original)
+            self.assertEqual(overridden, ["POST"])
+
+            update = asyncio.create_task(self.client.update_subscription(subscription, OTHER_FILTERS))
+            self.addCleanup(allow_write.set)
+            await asyncio.wait_for(delegated.wait(), 2)
+            await original.close()
+            await first
+            await self.start_connection(
+                self.client.recover_connection(), fresh, connection_details_frame("fresh", "Failed")
+            )
+            allow_write.set()
+            with self.assertRaisesRegex(RuntimeError, "session changed"):
+                await update
+            self.assertEqual(overridden, ["POST", "PUT"])
+            self.assertEqual(len(original.sent), 1)
+            self.assertEqual(fresh.sent, [])
+
+    async def test_recovery_cannot_replace_a_new_session_while_awaiting_details(self):
+        old_socket, recovering_socket, fresh_socket = (FakeWebSocket() for _ in range(3))
+        recovery_dialed = asyncio.Event()
+        sockets = iter((old_socket, recovering_socket, fresh_socket))
+
+        async def dial(_):
+            socket = next(sockets)
+            if socket is recovering_socket:
+                recovery_dialed.set()
+            return socket
+
+        with mock.patch("websockets.connect", dial):
+            initial = await self.start_connection(
+                self.client.create_new_connection(), old_socket, connection_details_frame("old")
+            )
+            await old_socket.close()
+            await initial
+            recovery = asyncio.create_task(self.client.recover_connection())
+            await asyncio.wait_for(recovery_dialed.wait(), 2)
+
+            await self.start_connection(
+                self.client.create_new_connection(), fresh_socket, connection_details_frame("fresh")
+            )
+            recovering_socket.push(connection_details_frame("superseded", "Successful"))
+            with self.assertRaisesRegex(RuntimeError, "session changed"):
+                await recovery
+            self.assertTrue(recovering_socket.closed)
+            self.assertIs(self.client.get_connection(), fresh_socket)
+
+    async def start_subscription_operation(self, socket, method):
+        if method == "POST":
+            await self.client.create_subscription(EVENT_FILTERS)
+            return None
+
+        subscription = await self.confirm_subscription(socket)
+        if method == "PUT":
+            await self.client.update_subscription(subscription, OTHER_FILTERS)
+        else:
+            await self.client.remove_subscription(subscription)
+        return subscription
+
+    def confirmation_for(self, request):
+        header = request[0]
+        if header["method"] == "DELETE":
+            return subscription_removal_frame(header["messageId"])
+        return subscription_creation_frame(header["messageId"], event_filters=request[1]["eventFilters"])
+
+    async def confirm_subscription(self, socket):
+        created = RecordingHandler()
+        self.client.on(WebSocketEvents.subscriptionCreated, created)
+        try:
+            await self.client.create_subscription(EVENT_FILTERS)
+            await self.deliver_creation_response(socket)
+            await self.wait_until(lambda: bool(created.calls))
+            return created.calls[0][0]
+        finally:
+            self.client.off(WebSocketEvents.subscriptionCreated, created)
+
+    async def start_connection(self, connect, socket, initial_frame):
+        ready = asyncio.Event()
+
+        def on_ready(_):
+            ready.set()
+
+        self.client.on(WebSocketEvents.connectionCreated, on_ready)
+        socket.push(initial_frame)
+        task = asyncio.create_task(connect)
+        self.addAsyncCleanup(self.stop_receive_loop, task)
+        try:
+            await asyncio.wait_for(ready.wait(), 2)
+        finally:
+            self.client.off(WebSocketEvents.connectionCreated, on_ready)
+        return task
 
     async def start_receive_loop(self):
         fake_socket = FakeWebSocket()
@@ -633,39 +1020,59 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
 
         await self.stop_receive_loop(connection_task)
 
-    async def test_retry_after_send_failure_uses_new_events_without_duplicate_listeners(self):
-        creation_errors = RecordingHandler()
-        send_errors = RecordingHandler()
+    async def test_ambiguous_send_error_propagates_then_reconciles_without_replaying(self):
+        failure = RuntimeError("send failure after write")
+        old_socket, new_socket = FlakySendWebSocket(failure), FakeWebSocket()
         created = RecordingHandler()
+        send_errors = RecordingHandler()
         notifications = RecordingHandler()
-        self.client.on(WebSocketEvents.createSubscriptionError, creation_errors)
-        self.client.on(WebSocketEvents.sendMessageError, send_errors)
         self.client.on(WebSocketEvents.subscriptionCreated, created)
+        self.client.on(WebSocketEvents.sendMessageError, send_errors)
         self.client.on(WebSocketEvents.receiveSubscriptionNotification, notifications)
+        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[old_socket, new_socket])):
+            first = await self.start_connection(
+                self.client.create_new_connection(), old_socket, connection_details_frame("original")
+            )
+            with self.assertRaises(RuntimeError) as raised:
+                await self.client.create_subscription(EVENT_FILTERS)
+            self.assertIs(raised.exception, failure)
+            self.assertEqual(send_errors.calls, [(failure,)])
+            self.assertEqual(created.calls, [])
+            self.assertEqual(len(old_socket.sent), 1)
 
-        fake_socket = FlakySendWebSocket(RuntimeError("send failure"))
-        connection_task = await self.start_receive_loop_with(fake_socket)
+            await old_socket.close()
+            await first
+            await self.start_connection(
+                self.client.recover_connection(), new_socket, connection_details_frame("refreshed", "Successful")
+            )
+            request = json.loads(old_socket.sent[0])
+            new_socket.push(subscription_creation_frame(request[0]["messageId"]))
+            await self.wait_until(lambda: bool(created.calls))
+            self.assertEqual(len(created.calls), 1)
+            self.assertEqual(new_socket.sent, [])
 
-        with self.assertRaises(Exception):
-            await self.client.create_subscription(events=EVENT_FILTERS)
-        self.assertEqual(len(send_errors.calls), 1)
-        self.assertEqual(len(creation_errors.calls), 1)
+            new_socket.push(server_notification_frame())
+            await self.wait_until_frames_delivered(new_socket)
+            self.assertEqual(len(notifications.calls), 1)
+
+    async def test_retry_after_prewrite_error_uses_new_filters(self):
+        fake_socket, connection_task = await self.start_receive_loop()
+        fake_socket.push(connection_details_frame())
+        await self.wait_until(lambda: self.client._is_ready)
+        created = RecordingHandler()
+        self.client.on(WebSocketEvents.subscriptionCreated, created)
+
+        with self.assertRaises(TypeError):
+            await self.client.create_subscription([object()])
         self.assertEqual(fake_socket.sent, [])
 
-        await self.client.create_subscription(events=OTHER_FILTERS)
-
+        await self.client.create_subscription(OTHER_FILTERS)
         self.assertEqual(len(fake_socket.sent), 1)
         request = json.loads(fake_socket.sent[0])
         self.assertEqual(request[1]["eventFilters"], OTHER_FILTERS)
-        fake_socket.push(subscription_creation_frame(request[0]["messageId"]))
-        await self.wait_until(lambda: len(created.calls) == 1)
-
-        fake_socket.push(server_notification_frame())
-        await self.wait_until_frames_delivered(fake_socket)
-        self.assertEqual(len(notifications.calls), 1)
-
+        fake_socket.push(subscription_creation_frame(request[0]["messageId"], event_filters=OTHER_FILTERS))
+        await self.wait_until(lambda: bool(created.calls))
         await self.stop_receive_loop(connection_task)
-        self.assertEqual(len(created.calls), 1)
 
     async def test_retry_after_rejected_creation_succeeds_without_duplicate_listeners(self):
         creation_errors = RecordingHandler()
