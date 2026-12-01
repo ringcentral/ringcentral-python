@@ -750,9 +750,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await self.client.create_new_connection()
 
-        self.assertTrue(connection_errors.calls)
-        for call in connection_errors.calls:
-            self.assertIs(call[0], connect_error)
+        self.assertEqual(connection_errors.calls, [(connect_error,)])
         self.assertEqual(receive_errors.calls, [])
 
     async def test_initial_handshake_failure_retains_create_connection_error(self):
@@ -772,12 +770,87 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await self.client.create_new_connection()
 
-        self.assertTrue(connection_errors.calls)
-        for call in connection_errors.calls:
-            self.assertIs(call[0], handshake_error)
+        self.assertEqual(connection_errors.calls, [(handshake_error,)])
+        self.assertTrue(fake_socket.closed)
+        self.assertIsNone(self.client.get_connection_info())
         self.assertEqual(receive_errors.calls, [])
         self.assertFalse(self.client._is_ready)
         self.assertIsNone(self.client._heartbeat_task)
+
+
+    async def test_first_frame_timeout_closes_socket_and_reports_creation_error(self):
+        fake_socket = FakeWebSocket()
+        connection_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.createConnectionError, connection_errors)
+
+        async def connect(uri):
+            return fake_socket
+
+        with (
+            mock.patch("websockets.connect", connect),
+            mock.patch("ringcentral.websocket.web_socket_client._CONNECTION_DETAILS_TIMEOUT", 0),
+        ):
+            async with asyncio.timeout(1):
+                with self.assertRaises(TimeoutError) as failure:
+                    await self.client.open_connection("wss://fake-websocket", "fake-ws-token")
+
+        self.assertTrue(fake_socket.closed)
+        self.assertIsNone(self.client.get_connection_info())
+        self.assertEqual(connection_errors.calls, [(failure.exception,)])
+
+    async def test_cancel_while_waiting_for_first_frame_closes_socket(self):
+        fake_socket = FakeWebSocket()
+        receive_started = asyncio.Event()
+        connection_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.createConnectionError, connection_errors)
+
+        async def connect(uri):
+            return fake_socket
+
+        receive = fake_socket.recv
+
+        async def wait_for_frame():
+            receive_started.set()
+            return await receive()
+
+        with mock.patch("websockets.connect", connect), mock.patch.object(fake_socket, "recv", wait_for_frame):
+            task = asyncio.create_task(self.client.create_new_connection())
+            try:
+                async with asyncio.timeout(1):
+                    await receive_started.wait()
+                task.cancel("cancel setup")
+                with self.assertRaisesRegex(asyncio.CancelledError, "cancel setup"):
+                    await task
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        self.assertTrue(fake_socket.closed)
+        self.assertIsNone(self.client.get_connection_info())
+        self.assertEqual(connection_errors.calls, [])
+
+    async def test_recovery_handshake_failure_reports_only_recovery_error(self):
+        fake_socket = FakeWebSocket()
+        handshake_error = RuntimeError("handshake failure")
+        fake_socket.fail_next_receive(handshake_error)
+
+        creation_errors = RecordingHandler()
+        recovery_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.createConnectionError, creation_errors)
+        self.client.on(WebSocketEvents.recoverConnectionError, recovery_errors)
+
+        async def connect(uri):
+            return fake_socket
+
+        with mock.patch("websockets.connect", connect):
+            with self.assertRaises(RuntimeError) as failure:
+                await self.client.recover_connection()
+
+        self.assertIs(failure.exception, handshake_error)
+        self.assertTrue(fake_socket.closed)
+        self.assertIsNone(self.client.get_connection_info())
+        self.assertEqual(creation_errors.calls, [])
+        self.assertEqual(recovery_errors.calls, [(handshake_error,)])
 
 
 if __name__ == "__main__":
