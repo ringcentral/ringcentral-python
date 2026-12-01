@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import gc
 import io
 import json
 import threading
@@ -1808,6 +1809,39 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
                 await client.recover_connection()
         self.assertEqual(seen, [loop])
 
+    async def test_platform_request_overrides_are_used_with_callbacks_on_the_loop(self):
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        notifications = []
+        self.platform.on(Events.refreshError, lambda _: notifications.append(asyncio.get_running_loop()))
+
+        methods = (("post", True), ("send_request", False), ("inflate_request", True), ("refresh", False))
+        for name, on_class in methods:
+            with self.subTest(method=name):
+                calls = []
+                original = getattr(self.platform, name)
+
+                def overridden(*args, **kwargs):
+                    self.assertNotEqual(threading.get_ident(), loop_thread)
+                    calls.append(getattr(args[0], "url", args[0]) if args else name)
+                    return original(*args, **kwargs)
+
+                if on_class:
+                    def patched_method(_platform, *args, **kwargs):
+                        return overridden(*args, **kwargs)
+                    override = mock.patch.object(type(self.platform), name, patched_method)
+                else:
+                    override = mock.patch.object(self.platform, name, overridden)
+
+                notifications.clear()
+                client = self.sdk.create_web_socket_client()
+                with override, mock.patch.object(Session, "send", side_effect=ReadTimeout("refresh timed out")):
+                    with self.assertRaises(ApiException):
+                        await client.recover_connection()
+                expected = "refresh" if name == "refresh" else "/restapi/oauth/wstoken"
+                self.assertEqual(calls[0] if calls else None, expected)
+                self.assertEqual(notifications, [loop])
+
     async def test_refresh_from_a_superseded_login_cannot_open_a_websocket(self):
         await self.assert_refresh_from_previous_session_cannot_open_websocket(
             lambda: self.platform.login(jwt="jwt"), "new-login",
@@ -1904,25 +1938,140 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(*tasks, return_exceptions=True)
         self.assertEqual(len(refresh_requests), 1)
 
-    async def test_cancelled_refresh_cannot_dial_or_apply_credentials(self):
+    async def test_cancelled_setup_preserves_a_rotated_refresh_token_for_another_setup(self):
+        await self.assert_cancelled_setup_preserves_rotated_refresh()
+
+    async def test_cancelled_setup_with_post_override_preserves_a_rotated_refresh_token(self):
+        with mock.patch.object(self.platform, "post", wraps=self.platform.post):
+            await self.assert_cancelled_setup_preserves_rotated_refresh()
+
+    async def assert_cancelled_setup_preserves_rotated_refresh(self):
+        cancelled_client = self.sdk.create_web_socket_client()
+        recovering_client = self.sdk.create_web_socket_client()
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        recovering = asyncio.Event()
+        ready = asyncio.Event()
+        release = threading.Event()
+        refresh_requests = []
+        events = []
+        for event in (WebSocketEvents.getTokenError, WebSocketEvents.createConnectionError):
+            cancelled_client.on(event, events.append)
+        recovering_client.on(WebSocketEvents.connectionCreated, lambda _: ready.set())
+        socket = FakeWebSocket()
+        socket.push(connection_details_frame())
+
+        def send(_session, request, **_kwargs):
+            if request.url.endswith("/oauth/token"):
+                refresh_requests.append(parse_qs(request.body)["refresh_token"])
+                if len(refresh_requests) > 1:
+                    response = token_response(request, {"error": "invalid_grant"})
+                    response.status_code = 400
+                    return response
+                loop.call_soon_threadsafe(started.set)
+                self.assertTrue(release.wait(5), "cancelled setup did not return promptly")
+                return token_response(request, {
+                    "access_token": "refreshed", "expires_in": 3600,
+                    "refresh_token": "rotated", "refresh_token_expires_in": 3600,
+                })
+            self.assertEqual(request.headers["Authorization"], "bearer refreshed")
+            return token_response(request, {
+                "uri": "wss://example.test/ws", "ws_access_token": "socket-token",
+            })
+
+        async def recover():
+            recovering.set()
+            await recovering_client.recover_connection()
+
+        with (
+            mock.patch.object(Session, "send", send),
+            mock.patch("websockets.connect", new=mock.AsyncMock(return_value=socket)) as dialed,
+        ):
+            initial = asyncio.create_task(cancelled_client.create_new_connection())
+            tasks = [initial]
+            try:
+                async with asyncio.timeout(5):
+                    await started.wait()
+                    initial.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await initial
+                    dialed.assert_not_called()
+                    recovery = asyncio.create_task(recover())
+                    tasks.append(recovery)
+                    await recovering.wait()
+                    release.set()
+                    connected = asyncio.create_task(ready.wait())
+                    tasks.append(connected)
+                    done, _ = await asyncio.wait((recovery, connected), return_when=asyncio.FIRST_COMPLETED)
+                    if recovery in done:
+                        await recovery
+                        self.fail("recovery ended before connecting")
+                    await recovering_client.close_connection()
+                    await recovery
+            finally:
+                release.set()
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        dialed.assert_awaited_once()
+        self.assertEqual(refresh_requests, [["refresh"]])
+        self.assertEqual(self.platform.auth().refresh_token(), "rotated")
+        self.assertEqual(events, [])
+
+    async def test_post_override_cannot_dial_with_a_token_from_a_previous_login(self):
+        self.platform.auth().set_data({"access_token": "old-login", "expires_in": 3600})
         client = self.sdk.create_web_socket_client()
         loop = asyncio.get_running_loop()
         started = asyncio.Event()
-        finished = asyncio.Event()
         release = threading.Event()
-        events = []
-        for event in (Events.refreshSuccess, Events.refreshError):
-            self.platform.on(event, events.append)
-        for event in (WebSocketEvents.getTokenError, WebSocketEvents.createConnectionError):
-            client.on(event, events.append)
 
         def send(_session, request, **_kwargs):
-            loop.call_soon_threadsafe(started.set)
+            if request.url.endswith("/oauth/wstoken"):
+                self.assertEqual(request.headers["Authorization"], "bearer old-login")
+                loop.call_soon_threadsafe(started.set)
+                self.assertTrue(release.wait(5), "new login did not complete")
+                return token_response(request, {
+                    "uri": "wss://example.test/ws", "ws_access_token": "old-socket-token",
+                })
+            return token_response(request, {"access_token": "new-login", "token_type": "bearer", "expires_in": 3600})
+
+        with (
+            mock.patch.object(self.platform, "post", wraps=self.platform.post),
+            mock.patch.object(Session, "send", send),
+            mock.patch("websockets.connect", side_effect=AssertionError("superseded setup dialed")) as dialed,
+        ):
+            task = asyncio.create_task(client.create_new_connection())
             try:
-                self.assertTrue(release.wait(5), "cancelled task did not return")
-                return token_response(request, {"access_token": "discarded", "expires_in": 3600})
+                async with asyncio.timeout(5):
+                    await started.wait()
+                    self.platform.login(jwt="jwt")
+                    release.set()
+                    with self.assertRaisesRegex(RuntimeError, "Authentication changed during WebSocket token request"):
+                        await task
             finally:
-                loop.call_soon_threadsafe(finished.set)
+                release.set()
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        dialed.assert_not_called()
+        self.assertEqual(self.platform.auth().access_token(), "new-login")
+
+    async def test_shared_refresh_error_is_consumed_when_every_setup_has_cancelled(self):
+        client = self.sdk.create_web_socket_client()
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        reported = asyncio.Event()
+        release = threading.Event()
+        unhandled = []
+        self.platform.on(Events.refreshError, lambda _: reported.set())
+        self.addCleanup(loop.set_exception_handler, loop.get_exception_handler())
+        loop.set_exception_handler(lambda _, context: unhandled.append(context))
+
+        def send(_session, _request, **_kwargs):
+            loop.call_soon_threadsafe(started.set)
+            self.assertTrue(release.wait(5), "cancelled setup did not return promptly")
+            raise ReadTimeout("refresh timed out")
 
         with mock.patch.object(Session, "send", send), mock.patch("websockets.connect") as dialed:
             task = asyncio.create_task(client.create_new_connection())
@@ -1933,15 +2082,17 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(asyncio.CancelledError):
                         await task
                     release.set()
-                    await finished.wait()
+                    await reported.wait()
+                    await asyncio.sleep(0)
+                    gc.collect()
+                    await asyncio.sleep(0)
             finally:
                 release.set()
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         dialed.assert_not_called()
-        self.assertEqual(self.platform.auth().access_token(), "expired")
-        self.assertEqual(events, [])
+        self.assertEqual(unhandled, [])
 
 
 if __name__ == "__main__":

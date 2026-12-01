@@ -54,6 +54,7 @@ class WebSocketClient(Observable):
             - Waits up to 10 seconds for the initial ConnectionDetails frame after opening the socket.
             - Timeout, setup failure, and cancellation before readiness close the socket if it opened.
             - Cancellation during token acquisition prevents dialing. The HTTP request may already be in flight.
+            - A shared OAuth refresh may finish later and update the current login.
         """
         ws_uri, ws_access_token = await self._get_connection_parameters(WebSocketEvents.createConnectionError)
         return await self.open_connection(ws_uri, ws_access_token)
