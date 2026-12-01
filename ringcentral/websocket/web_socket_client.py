@@ -27,6 +27,7 @@ class WebSocketClient(Observable):
         self._platform = platform
         self._web_socket = None
         self._recovery_token = None
+        self._recovery_attempt = None
         self._session_generation = 0
         self._done = False
         self._ready_since = None
@@ -77,7 +78,7 @@ class WebSocketClient(Observable):
             response = self._platform.post(_WEBSOCKET_TOKEN_ENDPOINT, body={})
             return response.json_dict()
         except Exception as e:
-            self.trigger(WebSocketEvents.getTokenError, e)
+            self._report_error_event(WebSocketEvents.getTokenError, e)
             raise
 
     _default_token_getter = get_web_socket_token
@@ -96,7 +97,7 @@ class WebSocketClient(Observable):
                 response = await self._platform._post_web_socket_token(_WEBSOCKET_TOKEN_ENDPOINT)
             return response.json_dict()
         except Exception as error:
-            self.trigger(WebSocketEvents.getTokenError, error)
+            self._report_error_event(WebSocketEvents.getTokenError, error)
             raise
 
     async def _get_connection_parameters(self, setup_error_event):
@@ -104,7 +105,7 @@ class WebSocketClient(Observable):
             token = await self._get_web_socket_token_async()
             return token["uri"], token["ws_access_token"]
         except Exception as error:
-            self._report_setup_error(setup_error_event, error)
+            self._report_error_event(setup_error_event, error)
             raise
 
     async def open_connection(self, ws_uri, ws_access_token):
@@ -134,11 +135,12 @@ class WebSocketClient(Observable):
         return await self._open_connection(ws_uri, ws_access_token, WebSocketEvents.createConnectionError)
 
     async def _open_connection(
-        self, ws_uri, ws_access_token, setup_error_event, recovery_token=None, recovery_generation=None
+        self, ws_uri, ws_access_token, setup_error_event, recovery_token=None, recovery_attempt=None
     ):
         websocket = None
         connection_info = None
         try:
+            self._check_recovery_source(recovery_attempt)
             uri = urlsplit(ws_uri)
             query = [
                 (name, value) for name, value in parse_qsl(uri.query, keep_blank_values=True)
@@ -159,9 +161,7 @@ class WebSocketClient(Observable):
             ):
                 raise ValueError("Expected an initial WebSocket ConnectionDetails frame")
 
-            if recovery_generation is not None and recovery_generation != self._session_generation:
-                raise RuntimeError("WebSocket session changed while recovery was in progress")
-
+            self._check_recovery_source(recovery_attempt)
             previous = self._web_socket
             self._apply_connection_details(connection_details, recovery_token)
             self._done = False
@@ -170,6 +170,7 @@ class WebSocketClient(Observable):
                 "connection_details": connection_message,
             }
             self._web_socket = connection_info
+            self._recovery_attempt = None
             if previous is not None and previous["connection"] is not websocket:
                 self._retire_socket(previous["connection"])
             self._is_ready = True
@@ -183,7 +184,7 @@ class WebSocketClient(Observable):
                     await self._close_socket(websocket)
             finally:
                 if not isinstance(error, asyncio.CancelledError):
-                    self._report_setup_error(setup_error_event, error)
+                    self._report_error_event(setup_error_event, error)
             raise
 
         # heartbeat every 10 minutes
@@ -256,10 +257,10 @@ class WebSocketClient(Observable):
             await asyncio.shield(close_task)
             raise
 
-    def _report_setup_error(self, event, error):
-        # Keep a failing observer from replacing the connection error.
+    def _report_error_event(self, event, *args):
+        # Keep an error observer from replacing the error reported to the caller.
         with suppress(Exception):
-            self.trigger(event, error)
+            self.trigger(event, *args)
 
     def trigger(self, event, *args, **kw):
         """
@@ -340,8 +341,9 @@ class WebSocketClient(Observable):
 
         The client requests a fresh WebSocket access token off the event loop and
         sends the saved connection recovery token when available. SDK callbacks
-        run on the event loop. The recovery outcome is applied before
-        connectionCreated. A recovered session retains confirmed subscriptions.
+        run on the event loop. A second recovery attempt for the same connection
+        raises while its first handshake is pending. A recovered session retains
+        confirmed subscriptions. The recovery outcome is applied before connectionCreated.
         A fresh session clears their state so the application can subscribe again.
 
         A possibly transmitted subscription request has up to 10 seconds after
@@ -353,13 +355,35 @@ class WebSocketClient(Observable):
         frame fails, exceeds 10 seconds, or is cancelled. The original error or
         cancellation propagates to the calling task.
         """
+        error_event = WebSocketEvents.recoverConnectionError
+        if self._recovery_attempt is not None:
+            error = RuntimeError("WebSocket recovery is already in progress")
+            self._report_error_event(error_event, error)
+            raise error
+
+        attempt = self._web_socket, self._session_generation
+        self._recovery_attempt = attempt
         recovery_token = self._recovery_token
-        recovery_generation = self._session_generation
-        ws_uri, ws_access_token = await self._get_connection_parameters(WebSocketEvents.recoverConnectionError)
-        return await self._open_connection(
-            ws_uri, ws_access_token, WebSocketEvents.recoverConnectionError,
-            recovery_token=recovery_token, recovery_generation=recovery_generation,
-        )
+        try:
+            ws_uri, ws_access_token = await self._get_connection_parameters(error_event)
+            return await self._open_connection(
+                ws_uri, ws_access_token, error_event,
+                recovery_token=recovery_token, recovery_attempt=attempt,
+            )
+        finally:
+            if self._recovery_attempt is attempt:
+                self._recovery_attempt = None
+
+    def _check_recovery_source(self, attempt):
+        if attempt is None:
+            return
+        source, generation = attempt
+        if (
+            self._recovery_attempt is not attempt
+            or self._web_socket is not source
+            or self._session_generation != generation
+        ):
+            raise RuntimeError("WebSocket session changed while recovery was in progress")
 
     @property
     def _is_ready(self):
@@ -394,7 +418,7 @@ class WebSocketClient(Observable):
                 if self._ready_since >= deadline:
                     raise TimeoutError()
         except TimeoutError:
-            self.trigger(WebSocketEvents.connectionNotReady)
+            self._report_error_event(WebSocketEvents.connectionNotReady)
             raise TimeoutError(
                 f"WebSocket connection did not become ready within {_READINESS_TIMEOUT} seconds"
             ) from None
@@ -430,7 +454,7 @@ class WebSocketClient(Observable):
                     before_send()
             await send(payload)
         except Exception as e:
-            self.trigger(WebSocketEvents.sendMessageError, e)
+            self._report_error_event(WebSocketEvents.sendMessageError, e)
             raise
 
     async def _send_subscription_message(self, request, before_send):
@@ -443,7 +467,10 @@ class WebSocketClient(Observable):
 
     async def create_subscription(self, events):
         """
-            Creates a subscription to WebSocket events.
+            Submits a request to create a WebSocket subscription.
+
+            Awaiting this method completes request submission. A matching server
+            response is reported through subscriptionCreated or createSubscriptionError.
 
             Args:
                 events (list): A required, non-empty list of events to subscribe to.
@@ -480,38 +507,44 @@ class WebSocketClient(Observable):
             await subscription.register(events)
 
         except Exception as e:
-            self.trigger(WebSocketEvents.createSubscriptionError, e)
+            self._report_error_event(WebSocketEvents.createSubscriptionError, e)
             raise
 
     async def update_subscription(self, subscription, events=None):
         """
-            Updates an existing WebSocket subscription with new events.
+            Submits a request to update an existing WebSocket subscription.
+
+            Awaiting this method completes request submission. A matching server
+            response is reported through subscriptionUpdated or updateSubscriptionError.
 
             Args:
                 subscription : The WebSocket subscription to update.
                 events (list, optional): A list of events to update the subscription with. Default is None.
 
             Returns:
-                WebSocketSubscription: The updated WebSocket subscription.
+                WebSocketSubscription: The supplied subscription object. Its confirmed state
+                changes after a matching successful response.
 
             Raises:
                 Exception: If any error occurs during the process.
 
             Note:
                 - Updates the specified WebSocket subscription with the new events provided.
-                - If the update is successful, returns the updated WebSocket subscription.
                 - If sending fails, triggers updateSubscriptionError and raises the original error. After recovery, an uncertain pending update may report a separate unknown-outcome error.
         """
         try:
             await subscription.update(events)
             return subscription
         except Exception as e:
-            self.trigger(WebSocketEvents.updateSubscriptionError, e)
+            self._report_error_event(WebSocketEvents.updateSubscriptionError, e)
             raise
 
     async def remove_subscription(self, subscription):
         """
-            Removes an existing WebSocket subscription.
+            Submits a request to remove an existing WebSocket subscription.
+
+            Awaiting this method completes request submission. A matching server
+            response is reported through subscriptionRemoved or removeSubscriptionError.
 
             Args:
                 subscription : The WebSocket subscription to remove.
@@ -521,11 +554,10 @@ class WebSocketClient(Observable):
 
             Note:
                 - Removes the specified WebSocket subscription.
-                - If the removal is successful, the subscription is effectively unsubscribed from the events it was subscribed to.
                 - If sending fails, triggers removeSubscriptionError and raises the original error. After recovery, an uncertain pending removal may report a separate unknown-outcome error.
         """
         try:
             await subscription.remove()
         except Exception as e:
-            self.trigger(WebSocketEvents.removeSubscriptionError, e)
+            self._report_error_event(WebSocketEvents.removeSubscriptionError, e)
             raise

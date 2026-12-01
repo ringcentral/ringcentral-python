@@ -472,34 +472,120 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(original.sent), 1)
             self.assertEqual(fresh.sent, [])
 
-    async def test_recovery_cannot_replace_a_new_session_while_awaiting_details(self):
-        old_socket, recovering_socket, fresh_socket = (FakeWebSocket() for _ in range(3))
-        recovery_dialed = asyncio.Event()
-        sockets = iter((old_socket, recovering_socket, fresh_socket))
+    async def test_overlapping_recovery_for_same_connection_is_rejected_until_adoption(self):
+        old, recovered, next_socket = (FakeWebSocket() for _ in range(3))
+        first_recovery_dialed = asyncio.Event()
+        ready = asyncio.Event()
+        dials = []
+        sockets = iter((old, recovered, next_socket))
 
-        async def dial(_):
+        async def dial(uri):
+            dials.append(parse_qs(urlsplit(uri).query))
             socket = next(sockets)
-            if socket is recovering_socket:
-                recovery_dialed.set()
+            if socket is recovered:
+                first_recovery_dialed.set()
             return socket
 
         with mock.patch("websockets.connect", dial):
             initial = await self.start_connection(
-                self.client.create_new_connection(), old_socket, connection_details_frame("old")
+                self.client.create_new_connection(), old, connection_details_frame("old")
             )
-            await old_socket.close()
+            subscription = await self.confirm_subscription(old)
+            confirmed = subscription.get_subscription_info()
+            await old.close()
             await initial
+
+            recovery_errors = RecordingHandler()
+            self.client.on(WebSocketEvents.recoverConnectionError, recovery_errors)
+            self.client.on(WebSocketEvents.connectionCreated, lambda _: ready.set())
             recovery = asyncio.create_task(self.client.recover_connection())
-            await asyncio.wait_for(recovery_dialed.wait(), 2)
+            self.addAsyncCleanup(self.stop_receive_loop, recovery)
+            await asyncio.wait_for(first_recovery_dialed.wait(), 2)
+
+            with self.assertRaisesRegex(RuntimeError, "recovery is already in progress") as error:
+                await asyncio.wait_for(self.client.recover_connection(), 1)
+            self.assertEqual(recovery_errors.calls, [(error.exception,)])
+            self.assertEqual(len(dials), 2)
+            self.assertEqual(dials[1]["wsc"], ["old"])
+
+            recovered.push(connection_details_frame("rotated", "Successful"))
+            await asyncio.wait_for(ready.wait(), 2)
+            self.assertIs(self.client.get_connection(), recovered)
+            self.assertEqual(subscription.get_subscription_info(), confirmed)
+            self.assertFalse(recovery.done())
 
             await self.start_connection(
-                self.client.create_new_connection(), fresh_socket, connection_details_frame("fresh")
+                self.client.recover_connection(), next_socket, connection_details_frame("latest", "Successful")
             )
-            recovering_socket.push(connection_details_frame("superseded", "Successful"))
-            with self.assertRaisesRegex(RuntimeError, "session changed"):
+            self.assertEqual(dials[2]["wsc"], ["rotated"])
+            self.assertEqual(subscription.get_subscription_info(), confirmed)
+            self.assertIs(self.client.get_connection(), next_socket)
+
+    async def test_cancelled_recovery_releases_claim_and_closes_unready_socket(self):
+        original, cancelled_socket, retry_socket = (FakeWebSocket() for _ in range(3))
+        dialed = asyncio.Event()
+        sockets = iter((original, cancelled_socket, retry_socket))
+
+        async def dial(_):
+            socket = next(sockets)
+            if socket is cancelled_socket:
+                dialed.set()
+            return socket
+
+        with mock.patch("websockets.connect", dial):
+            initial = await self.start_connection(
+                self.client.create_new_connection(), original, connection_details_frame("old")
+            )
+            await original.close()
+            await initial
+
+            recovery = asyncio.create_task(self.client.recover_connection())
+            self.addAsyncCleanup(self.stop_receive_loop, recovery)
+            await asyncio.wait_for(dialed.wait(), 2)
+            recovery.cancel()
+            with self.assertRaises(asyncio.CancelledError):
                 await recovery
-            self.assertTrue(recovering_socket.closed)
-            self.assertIs(self.client.get_connection(), fresh_socket)
+            self.assertTrue(cancelled_socket.closed)
+
+            await self.start_connection(
+                self.client.recover_connection(), retry_socket, connection_details_frame("retry", "Successful")
+            )
+            self.assertIs(self.client.get_connection(), retry_socket)
+
+    async def test_recovery_cannot_replace_a_new_session_while_awaiting_details(self):
+        for recovery_state in ("Successful", "Failed"):
+            with self.subTest(recovery_state=recovery_state):
+                self.client = WebSocketClient(FakePlatform())
+                old_socket, recovering_socket, fresh_socket = (FakeWebSocket() for _ in range(3))
+                recovery_dialed = asyncio.Event()
+                sockets = iter((old_socket, recovering_socket, fresh_socket))
+
+                async def dial(_):
+                    socket = next(sockets)
+                    if socket is recovering_socket:
+                        recovery_dialed.set()
+                    return socket
+
+                with mock.patch("websockets.connect", dial):
+                    initial = await self.start_connection(
+                        self.client.create_new_connection(), old_socket, connection_details_frame("old")
+                    )
+                    await old_socket.close()
+                    await initial
+                    recovery = asyncio.create_task(self.client.recover_connection())
+                    await asyncio.wait_for(recovery_dialed.wait(), 2)
+
+                    await self.start_connection(
+                        self.client.create_new_connection(), fresh_socket, connection_details_frame("fresh")
+                    )
+                    subscription = await self.confirm_subscription(fresh_socket)
+                    confirmed = subscription.get_subscription_info()
+                    recovering_socket.push(connection_details_frame("superseded", recovery_state))
+                    with self.assertRaisesRegex(RuntimeError, "session changed"):
+                        await recovery
+                    self.assertTrue(recovering_socket.closed)
+                    self.assertIs(self.client.get_connection(), fresh_socket)
+                    self.assertEqual(subscription.get_subscription_info(), confirmed)
 
     async def start_subscription_operation(self, socket, method):
         if method == "POST":
@@ -671,11 +757,33 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         await self.stop_receive_loop(connection_task)
         self.assertEqual([json.loads(frame) for frame in fake_socket.sent], [{"type": "Heartbeat"}])
 
+    async def test_raising_sdk_error_observers_cannot_replace_readiness_timeouts(self):
+        for event in (WebSocketEvents.sendMessageError, WebSocketEvents.createSubscriptionError):
+            with self.subTest(event=event):
+                self.client = WebSocketClient(FakePlatform())
+                not_ready = RecordingHandler(ValueError("readiness observer failure"))
+                on_error = RecordingHandler(ValueError("operation observer failure"))
+                self.client.on(WebSocketEvents.connectionNotReady, not_ready)
+                self.client.on(event, on_error)
+                with self.control_loop_time() as advance:
+                    if event == WebSocketEvents.sendMessageError:
+                        request = self.client.send_message({"type": "Heartbeat"})
+                    else:
+                        request = self.client.create_subscription(EVENT_FILTERS)
+                    operation = asyncio.create_task(request)
+                    await asyncio.sleep(0)
+                    advance(10)
+                    await self.wait_until(operation.done)
+                    with self.assertRaisesRegex(TimeoutError, "did not become ready") as error:
+                        await operation
+                self.assertEqual(not_ready.calls, [()])
+                self.assertEqual(on_error.calls, [(error.exception,)])
+
     async def test_send_error_propagates_without_retry(self):
         failure = RuntimeError("transport error")
         fake_socket = FakeWebSocket()
         fake_socket.send = mock.AsyncMock(side_effect=failure)
-        send_errors = RecordingHandler()
+        send_errors = RecordingHandler(ValueError("send observer failure"))
         self.client.on(WebSocketEvents.sendMessageError, send_errors)
         connection_task = await self.start_receive_loop_with(fake_socket)
 
@@ -1422,6 +1530,25 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(fake_socket.closed)
         self.assertIsNone(self.client.get_connection_info())
         self.assertEqual(connection_errors.calls, [])
+
+    async def test_raising_token_error_observer_preserves_original_recovery_error(self):
+        for delegated_getter in (False, True):
+            with self.subTest(delegated_getter=delegated_getter):
+                self.client = WebSocketClient(FakePlatform())
+                if delegated_getter:
+                    getter = self.client.get_web_socket_token
+                    self.client.get_web_socket_token = lambda: getter()
+                failure = RuntimeError("token request failed")
+                token_errors = RecordingHandler(ValueError("token observer failure"))
+                recovery_errors = RecordingHandler()
+                self.client.on(WebSocketEvents.getTokenError, token_errors)
+                self.client.on(WebSocketEvents.recoverConnectionError, recovery_errors)
+                with mock.patch.object(FakePlatform, "post", side_effect=failure):
+                    with self.assertRaises(RuntimeError) as error:
+                        await self.client.recover_connection()
+                self.assertIs(error.exception, failure)
+                self.assertEqual(token_errors.calls, [(failure,)])
+                self.assertEqual(recovery_errors.calls, [(failure,)])
 
     async def test_recovery_handshake_failure_reports_only_recovery_error(self):
         fake_socket = FakeWebSocket()

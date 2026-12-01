@@ -116,6 +116,13 @@ for the connection to become ready. On expiry, the SDK emits `connectionNotReady
 and raises `TimeoutError` before sending anything. Once ready, the SDK attempts
 the send once. The caller decides whether to retry after a send error.
 
+Awaiting `create_subscription()`, `update_subscription()`, or
+`remove_subscription()` completes request submission. The corresponding
+`subscriptionCreated`, `subscriptionUpdated`, or `subscriptionRemoved` event
+reports server confirmation. The corresponding `createSubscriptionError`,
+`updateSubscriptionError`, or `removeSubscriptionError` event reports failure. Register your
+event handlers before submitting the request.
+
 After a disconnect, call `recover_connection()` to try to restore the previous
 session. The SDK applies the result before emitting `connectionCreated`.
 Successful recovery retains confirmed subscriptions and gives possibly
