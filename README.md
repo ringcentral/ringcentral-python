@@ -18,6 +18,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 
 - The SDK requires CPython 3.11 or later. CI tests CPython 3.11 through 3.15.
 - WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
+- Each WebSocket client manages one subscription. Use the object from `subscriptionCreated` to update or remove it. Overrides of `send_message()` apply to direct calls.
 - The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
 - Each WebSocket client owns one connection. Setup waits up to 10 seconds for the initial `ConnectionDetails` frame, and close invalidates any pending setup.
 - WebSocket setup and recovery use built-in Platform authentication. Token and OAuth refresh HTTP run off the event loop, and SDK callbacks run on that loop.
@@ -134,6 +135,12 @@ for the connection to become ready. On expiry, the SDK emits `connectionNotReady
 and raises `TimeoutError` before sending anything. Once ready, the SDK attempts
 the send once. The caller decides whether to retry after a send error.
 
+Each WebSocket client manages one subscription and one outstanding subscription
+request. Use `create_subscription()` to create the subscription and use the object
+from that client's `subscriptionCreated` event for `update_subscription()` or
+`remove_subscription()`. The SDK sends these requests through an internal path.
+Call `send_message()` directly to send your own messages or use a subclass override.
+
 Awaiting `create_subscription()`, `update_subscription()`, or
 `remove_subscription()` completes request submission. The corresponding
 `subscriptionCreated`, `subscriptionUpdated`, or `subscriptionRemoved` event
@@ -144,7 +151,7 @@ event handlers before submitting the request.
 After a disconnect or an intentional close, call `recover_connection()` to try
 to restore the previous session. The SDK applies the result before emitting
 `connectionCreated`.
-Successful recovery retains confirmed subscriptions and gives possibly
+Successful recovery retains the confirmed subscription and gives possibly
 transmitted create, update, and remove requests up to 10 seconds for a matching
 confirmation. The SDK never replays those requests. When the outcome remains
 unknown, the SDK reports it through `createSubscriptionError`,

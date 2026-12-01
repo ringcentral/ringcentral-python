@@ -17,6 +17,7 @@ from ..http.api_exception import ApiException
 from ..platform.events import Events
 from .events import WebSocketEvents
 from .web_socket_client import WebSocketClient
+from .web_socket_subscription import WebSocketSubscription
 
 
 class FakeWebSocket:
@@ -612,42 +613,80 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
             await self.wait_until(lambda: bool(created.calls))
             self.assertEqual(len(created.calls), 1)
 
-    async def test_subscription_uses_public_send_override_and_rechecks_before_delegated_write(self):
-        delegated, allow_write = asyncio.Event(), asyncio.Event()
+    async def test_managed_subscription_uses_private_send_and_direct_send_stays_public(self):
         overridden = []
 
         class CustomClient(WebSocketClient):
             async def send_message(self, message):
-                method = message[0]["method"]
-                overridden.append(method)
-                if method == "PUT":
-                    delegated.set()
-                    await allow_write.wait()
-                await super().send_message([dict(message[0]), *message[1:]])
+                overridden.append(message)
+                await super().send_message(message)
 
         self.client = CustomClient(self.sdk.platform())
-        original, fresh = FakeWebSocket(), FakeWebSocket()
-        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[original, fresh])):
-            first = await self.start_connection(
-                self.client.create_new_connection(), original, connection_details_frame("old")
-            )
-            subscription = await self.confirm_subscription(original)
-            self.assertEqual(overridden, ["POST"])
-
-            update = asyncio.create_task(self.client.update_subscription(subscription, OTHER_FILTERS))
-            self.addCleanup(allow_write.set)
-            await asyncio.wait_for(delegated.wait(), 2)
-            await original.close()
-            await first
+        socket = FakeWebSocket()
+        with mock.patch("websockets.connect", mock.AsyncMock(return_value=socket)):
             await self.start_connection(
-                self.client.recover_connection(), fresh, connection_details_frame("fresh", "Failed")
+                self.client.open_connection("wss://example.test", "token"),
+                socket,
+                connection_details_frame(),
             )
-            allow_write.set()
-            with self.assertRaisesRegex(RuntimeError, "session changed"):
-                await update
-            self.assertEqual(overridden, ["POST", "PUT"])
-            self.assertEqual(len(original.sent), 1)
-            self.assertEqual(fresh.sent, [])
+            subscription = await self.confirm_subscription(socket)
+            await self.client.update_subscription(subscription, OTHER_FILTERS)
+            socket.push(self.confirmation_for(json.loads(socket.sent[-1])))
+            await self.wait_until_frames_delivered(socket)
+            await self.client.remove_subscription(subscription)
+            socket.push(self.confirmation_for(json.loads(socket.sent[-1])))
+            await self.wait_until_frames_delivered(socket)
+
+            message = [{"type": "Heartbeat", "messageId": "direct-request"}]
+            await self.client.send_message(message)
+            self.assertEqual(overridden, [message])
+            self.assertEqual(
+                [json.loads(raw)[0]["method"] for raw in socket.sent[:-1]],
+                ["POST", "PUT", "DELETE"],
+            )
+            self.assertEqual(json.loads(socket.sent[-1]), message)
+
+    async def test_client_rejects_foreign_and_separately_constructed_subscriptions(self):
+        first_client = self.sdk.create_web_socket_client()
+        second_client = self.sdk.create_web_socket_client()
+        first_socket, second_socket = FakeWebSocket(), FakeWebSocket()
+
+        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[first_socket, second_socket])):
+            self.client = first_client
+            await self.start_connection(
+                first_client.open_connection("wss://example.test", "first-token"),
+                first_socket,
+                connection_details_frame(),
+            )
+            first_subscription = await self.confirm_subscription(first_socket)
+            self.client = second_client
+            await self.start_connection(
+                second_client.open_connection("wss://example.test", "second-token"),
+                second_socket,
+                connection_details_frame(),
+            )
+            await self.confirm_subscription(second_socket)
+
+            separate = WebSocketSubscription(second_client)
+            separate.set_subscription(first_subscription.get_subscription_info())
+            update_errors, remove_errors = RecordingHandler(), RecordingHandler()
+            second_client.on(WebSocketEvents.updateSubscriptionError, update_errors)
+            second_client.on(WebSocketEvents.removeSubscriptionError, remove_errors)
+            for subscription in (first_subscription, separate):
+                with self.assertRaisesRegex(ValueError, "managed subscription") as error:
+                    await second_client.update_subscription(subscription, OTHER_FILTERS)
+                self.assertIs(update_errors.calls[-1][0], error.exception)
+                with self.assertRaisesRegex(ValueError, "managed subscription") as error:
+                    await second_client.remove_subscription(subscription)
+                self.assertIs(remove_errors.calls[-1][0], error.exception)
+
+            with self.assertRaisesRegex(ValueError, "managed subscription"):
+                await WebSocketSubscription(second_client).subscribe(OTHER_FILTERS)
+
+            self.assertEqual(len(update_errors.calls), 2)
+            self.assertEqual(len(remove_errors.calls), 2)
+            self.assertEqual(len(first_socket.sent), 1)
+            self.assertEqual(len(second_socket.sent), 1)
 
     async def test_overlapping_setup_is_rejected_until_the_client_closes(self):
         old, recovered, next_socket = (FakeWebSocket() for _ in range(3))

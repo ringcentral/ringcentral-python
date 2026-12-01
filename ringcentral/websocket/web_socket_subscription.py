@@ -32,6 +32,8 @@ class _PendingOperation:
 
 
 class WebSocketSubscription(Observable):
+    """The managed subscription supplied by a client through subscriptionCreated."""
+
     def __init__(self, web_socket_client):
         Observable.__init__(self)
         self._web_socket_client = web_socket_client
@@ -39,9 +41,6 @@ class WebSocketSubscription(Observable):
         self._subscription = None
         self._pending_operation = None
         self._receive_message_listener_attached = False
-        track_subscription = getattr(web_socket_client, "_track_subscription", None)
-        if track_subscription is not None:
-            track_subscription(self)
 
     def _operation_pending(self):
         return self._pending_operation is not None
@@ -72,12 +71,9 @@ class WebSocketSubscription(Observable):
                 self._receive_message_listener_attached = True
                 newly_attached = True
 
-            send = getattr(self._web_socket_client, "_send_subscription_message", None)
-            if send is None:
-                await self._web_socket_client.send_message(request)
-            else:
-                await send(request, before_send=lambda: self._start_write(operation))
-                operation.write_started = True
+            await self._web_socket_client._send_subscription_message(
+                self, request, before_send=lambda: self._start_write(operation)
+            )
         except (Exception, asyncio.CancelledError):
             if self._pending_operation is operation and not operation.write_started:
                 self._clear_pending()
@@ -156,8 +152,16 @@ class WebSocketSubscription(Observable):
         self._event_filters = events
 
     async def subscribe(self, events=None):
+        if self._subscription is not None:
+            raise Exception(
+                "A WebSocket subscription already exists; use update_subscription() "
+                "to change its events or remove_subscription() before creating another"
+            )
         if self._operation_pending():
-            raise Exception("Subscription creation is already in progress")
+            raise Exception(
+                "WebSocket subscription creation is already in progress; wait for "
+                "subscriptionCreated or createSubscriptionError before retrying"
+            )
 
         if events:
             self.set_events(events)

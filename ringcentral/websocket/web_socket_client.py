@@ -8,10 +8,8 @@ import json
 import asyncio
 import uuid
 from contextlib import suppress
-from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from weakref import WeakSet
 
 
 _CONNECTION_DETAILS_TIMEOUT = 10
@@ -20,7 +18,6 @@ _WEBSOCKET_TOKEN_ENDPOINT = "/restapi/oauth/wstoken"
 
 
 _READINESS_TIMEOUT = 10
-_subscription_write = ContextVar("_subscription_write", default=None)
 
 
 @dataclass
@@ -40,7 +37,6 @@ class WebSocketClient(Observable):
         self._ready_since = None
         self._readiness_waiters = {}
         self._subscription = None
-        self._session_subscriptions = WeakSet()
 
     async def create_new_connection(self):
         """Open a fresh connection and receive messages until it closes.
@@ -243,17 +239,15 @@ class WebSocketClient(Observable):
         if isinstance(token, str) and token:
             self._recovery_token = token
 
-        if recovered:
-            for subscription in self._session_subscriptions:
-                subscription._reconcile_after_recovery()
-        else:
-            if self._session_generation:
-                for subscription in self._session_subscriptions:
-                    subscription.reset()
+        if not recovered:
             self._session_generation += 1
 
-    def _track_subscription(self, subscription):
-        self._session_subscriptions.add(subscription)
+        subscription = self._subscription
+        if subscription is not None:
+            if recovered:
+                subscription._reconcile_after_recovery()
+            else:
+                subscription.reset()
 
     async def _close_socket(self, websocket):
         async def close():
@@ -356,8 +350,8 @@ class WebSocketClient(Observable):
         finish separately. This call raises if the client is ready, closing, or
         already setting up.
         The recovery outcome is applied before connectionCreated. A recovered
-        session retains confirmed subscriptions, and a fresh session clears
-        them so the application can subscribe again.
+        session retains the confirmed subscription, and a fresh session clears
+        it so the application can subscribe again.
 
         A possibly transmitted subscription request has up to 10 seconds after
         successful recovery to receive its confirmation. An unresolved request
@@ -420,34 +414,29 @@ class WebSocketClient(Observable):
         A readiness timeout triggers connectionNotReady before any send attempt.
         Once ready, the client attempts to send once and propagates any error
         through sendMessageError so the caller can decide whether to retry.
+        SDK subscription methods use an internal send path. A subclass override
+        of this method applies to direct calls.
         """
+        await self._send_message(message)
+
+    async def _send_message(self, message, *, before_send=None):
         try:
             await self._wait_until_ready()
-            send = self.get_connection().send
             payload = json.dumps(message)
-            write = _subscription_write.get()
-            if write is not None:
-                client, message_id, before_send = write
-                if (
-                    client is self
-                    and isinstance(message, (list, tuple))
-                    and message
-                    and isinstance(message[0], dict)
-                    and message[0].get("messageId") == message_id
-                ):
-                    before_send()
-            await send(payload)
-        except Exception as e:
-            self._report_error_event(WebSocketEvents.sendMessageError, e)
+            if before_send is not None:
+                before_send()
+            await self._owned_socket.send(payload)
+        except Exception as error:
+            self._report_error_event(WebSocketEvents.sendMessageError, error)
             raise
 
-    async def _send_subscription_message(self, request, before_send):
-        # The public send override can delegate to the normal transport guard.
-        token = _subscription_write.set((self, request[0]["messageId"], before_send))
-        try:
-            await self.send_message(request)
-        finally:
-            _subscription_write.reset(token)
+    def _require_managed_subscription(self, subscription):
+        if subscription is None or subscription is not self._subscription:
+            raise ValueError("Use this WebSocket client's managed subscription from subscriptionCreated")
+
+    async def _send_subscription_message(self, subscription, request, before_send):
+        self._require_managed_subscription(subscription)
+        await self._send_message(request, before_send=before_send)
 
     async def create_subscription(self, events):
         """
@@ -481,14 +470,7 @@ class WebSocketClient(Observable):
                 raise RuntimeError("WebSocket session changed before the subscription request could be sent")
             if self._subscription is None:
                 self._subscription = WebSocketSubscription(self)
-            subscription = self._subscription
-
-            if subscription._operation_pending() and subscription.get_subscription_info() is None:
-                raise Exception("WebSocket subscription creation is already in progress; wait for subscriptionCreated or createSubscriptionError before retrying")
-            if subscription.get_subscription_info() is not None:
-                raise Exception("A WebSocket subscription already exists; use update_subscription() to change its events or remove_subscription() before creating another")
-
-            await subscription.register(events)
+            await self._subscription.subscribe(events)
 
         except Exception as e:
             self._report_error_event(WebSocketEvents.createSubscriptionError, e)
@@ -502,7 +484,7 @@ class WebSocketClient(Observable):
             response is reported through subscriptionUpdated or updateSubscriptionError.
 
             Args:
-                subscription : The WebSocket subscription to update.
+                subscription: This client's managed subscription from subscriptionCreated.
                 events (list, optional): A list of events to update the subscription with. Default is None.
 
             Returns:
@@ -517,6 +499,7 @@ class WebSocketClient(Observable):
                 - If sending fails, triggers updateSubscriptionError and raises the original error. After recovery, an uncertain pending update may report a separate unknown-outcome error.
         """
         try:
+            self._require_managed_subscription(subscription)
             await subscription.update(events)
             return subscription
         except Exception as e:
@@ -531,7 +514,7 @@ class WebSocketClient(Observable):
             response is reported through subscriptionRemoved or removeSubscriptionError.
 
             Args:
-                subscription : The WebSocket subscription to remove.
+                subscription: This client's managed subscription from subscriptionCreated.
 
             Raises:
                 Exception: If any error occurs during the removal process.
@@ -541,6 +524,7 @@ class WebSocketClient(Observable):
                 - If sending fails, triggers removeSubscriptionError and raises the original error. After recovery, an uncertain pending removal may report a separate unknown-outcome error.
         """
         try:
+            self._require_managed_subscription(subscription)
             await subscription.remove()
         except Exception as e:
             self._report_error_event(WebSocketEvents.removeSubscriptionError, e)

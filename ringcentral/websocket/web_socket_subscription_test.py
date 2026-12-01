@@ -34,12 +34,13 @@ class FakeWebSocketClient(Observable):
             self.receive_message_listener_count -= len(handlers)
         return Observable.off(self, event, *handlers)
 
-    async def send_message(self, message):
+    async def _send_subscription_message(self, subscription, message, before_send):
         self.sent_messages.append(message)
         if self._send_error is not None:
             error = self._send_error
             self._send_error = None
             raise error
+        before_send()
         if self._responder is not None:
             response = self._responder(message)
             if response is not None:
