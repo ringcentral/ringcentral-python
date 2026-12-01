@@ -11,6 +11,7 @@ from contextlib import suppress
 
 
 _CONNECTION_DETAILS_TIMEOUT = 10
+_WEBSOCKET_TOKEN_ENDPOINT = "/restapi/oauth/wstoken"
 
 
 _READINESS_TIMEOUT = 10
@@ -38,13 +39,14 @@ class WebSocketClient(Observable):
             Exception: If any error occurs during the process.
 
         Note:
-            - Retrieves the WebSocket token using `get_web_socket_token`.
+            - Fetches the WebSocket token off the event loop. SDK callbacks run on that loop.
             - Attempts to open a WebSocket connection using the retrieved token's URI and access token.
             - Reports a connection setup failure once through createConnectionError and raises the original exception.
             - Waits up to 10 seconds for the initial ConnectionDetails frame after opening the socket.
             - Timeout, setup failure, and cancellation before readiness close the socket if it opened.
+            - Cancellation during token acquisition prevents dialing. The HTTP request may already be in flight.
         """
-        ws_uri, ws_access_token = self._get_connection_parameters(WebSocketEvents.createConnectionError)
+        ws_uri, ws_access_token = await self._get_connection_parameters(WebSocketEvents.createConnectionError)
         return await self.open_connection(ws_uri, ws_access_token)
 
     def get_web_socket_token(self):
@@ -64,15 +66,31 @@ class WebSocketClient(Observable):
                 - Triggers the getTokenError event if an error occurs and raises the exception.
         """
         try:
-            response = self._platform.post("/restapi/oauth/wstoken", body={})
+            response = self._platform.post(_WEBSOCKET_TOKEN_ENDPOINT, body={})
             return response.json_dict()
         except Exception as e:
             self.trigger(WebSocketEvents.getTokenError, e)
             raise
 
-    def _get_connection_parameters(self, setup_error_event):
+    async def _get_web_socket_token_async(self):
+        get_token = self.get_web_socket_token
+        if getattr(get_token, "__func__", None) is not WebSocketClient.get_web_socket_token:
+            return await asyncio.to_thread(get_token)
+
         try:
-            token = self.get_web_socket_token()
+            post_async = getattr(self._platform, "_post_async", None)
+            if post_async is None:
+                response = await asyncio.to_thread(self._platform.post, _WEBSOCKET_TOKEN_ENDPOINT, body={})
+            else:
+                response = await post_async(_WEBSOCKET_TOKEN_ENDPOINT, body={})
+            return response.json_dict()
+        except Exception as error:
+            self.trigger(WebSocketEvents.getTokenError, error)
+            raise
+
+    async def _get_connection_parameters(self, setup_error_event):
+        try:
+            token = await self._get_web_socket_token_async()
             return token["uri"], token["ws_access_token"]
         except Exception as error:
             self._report_setup_error(setup_error_event, error)
@@ -261,11 +279,12 @@ class WebSocketClient(Observable):
     async def recover_connection(self):
         """Reconnect and report setup failures through recoverConnectionError.
 
+        The WebSocket token is fetched off the event loop, with SDK callbacks on that loop.
         The opened socket is closed if waiting for the initial ConnectionDetails frame fails,
         exceeds 10 seconds, or is cancelled. The original error or cancellation
         propagates to the calling task.
         """
-        ws_uri, ws_access_token = self._get_connection_parameters(WebSocketEvents.recoverConnectionError)
+        ws_uri, ws_access_token = await self._get_connection_parameters(WebSocketEvents.recoverConnectionError)
         return await self._open_connection(ws_uri, ws_access_token, WebSocketEvents.recoverConnectionError)
 
     @property

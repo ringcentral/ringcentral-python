@@ -1,10 +1,18 @@
 import asyncio
 import contextlib
 import json
+import threading
 import unittest
 import uuid
 from unittest import mock
+from urllib.parse import parse_qs
 
+from requests import Response, Session
+from requests.exceptions import ReadTimeout
+
+from .. import SDK
+from ..http.api_exception import ApiException
+from ..platform.events import Events
 from .events import WebSocketEvents
 from .web_socket_client import WebSocketClient
 
@@ -1068,6 +1076,203 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(fake_socket.closed)
         self.assertIsNone(self.client.get_connection_info())
         self.assertEqual(connection_errors.calls, [(handshake_error,)])
+
+
+def token_response(request, payload):
+    response = Response()
+    response.status_code = 200
+    response.headers["Content-Type"] = "application/json"
+    response.request = request
+    response._content = json.dumps(payload).encode()
+    return response
+
+
+class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.sdk = SDK("client", "secret", "https://example.test")
+        self.platform = self.sdk.platform()
+        self.platform.auth().set_data({
+            "access_token": "expired", "token_type": "bearer", "expire_time": 0,
+            "refresh_token": "refresh", "refresh_token_expires_in": 3600,
+        })
+
+    async def test_token_http_does_not_block_initial_connection_or_recovery(self):
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        self.platform.auth().set_data({
+            "access_token": "access", "token_type": "bearer", "expires_in": 3600,
+        })
+
+        for method in ("create_new_connection", "recover_connection"):
+            with self.subTest(method=method):
+                client = self.sdk.create_web_socket_client()
+                started = asyncio.Event()
+                release = threading.Event()
+                ready = asyncio.Event()
+                dialed = mock.AsyncMock(return_value=FakeWebSocket())
+                dialed.return_value.push(connection_details_frame())
+                client.on(WebSocketEvents.connectionCreated, lambda _: ready.set())
+
+                def send(_session, request, **_kwargs):
+                    self.assertNotEqual(threading.get_ident(), loop_thread)
+                    self.assertEqual(request.headers["Authorization"], "bearer access")
+                    self.assertEqual(request.url, "https://example.test/restapi/oauth/wstoken")
+                    loop.call_soon_threadsafe(started.set)
+                    self.assertTrue(release.wait(5), "event loop did not resume during token HTTP")
+                    return token_response(request, {
+                        "uri": "wss://example.test/ws", "ws_access_token": "socket-token",
+                    })
+
+                with mock.patch.object(Session, "send", send), mock.patch("websockets.connect", dialed):
+                    task = asyncio.create_task(getattr(client, method)())
+                    try:
+                        async with asyncio.timeout(5):
+                            await started.wait()
+                            dialed.assert_not_called()
+                            release.set()
+                            await ready.wait()
+                            await client.close_connection()
+                            await task
+                    finally:
+                        release.set()
+                        if not task.done():
+                            task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                dialed.assert_awaited_once_with("wss://example.test/ws?access_token=socket-token")
+
+    async def test_refresh_success_runs_on_the_loop_before_websocket_token_request(self):
+        client = self.sdk.create_web_socket_client()
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        refreshed = []
+        ready = asyncio.Event()
+        self.platform.on(Events.refreshSuccess, lambda _: refreshed.append(asyncio.get_running_loop()))
+        client.on(WebSocketEvents.connectionCreated, lambda _: ready.set())
+        socket = FakeWebSocket()
+        socket.push(connection_details_frame())
+
+        def send(_session, request, **_kwargs):
+            self.assertNotEqual(threading.get_ident(), loop_thread)
+            if request.url.endswith("/oauth/token"):
+                self.assertEqual(parse_qs(request.body)["refresh_token"], ["refresh"])
+                return token_response(request, {"access_token": "refreshed", "expires_in": 3600})
+            self.assertEqual(request.headers["Authorization"], "bearer refreshed")
+            self.assertEqual(refreshed, [loop])
+            return token_response(request, {
+                "uri": "wss://example.test/ws", "ws_access_token": "socket-token",
+            })
+
+        with (
+            mock.patch.object(Session, "send", send),
+            mock.patch("websockets.connect", new=mock.AsyncMock(return_value=socket)),
+        ):
+            task = asyncio.create_task(client.create_new_connection())
+            try:
+                async with asyncio.timeout(5):
+                    await ready.wait()
+                    await client.close_connection()
+                    await task
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(refreshed, [loop])
+
+    async def test_refresh_and_recovery_errors_run_on_the_loop(self):
+        client = self.sdk.create_web_socket_client()
+        loop = asyncio.get_running_loop()
+        seen = []
+
+        def record(source):
+            return lambda error: seen.append((source, asyncio.get_running_loop(), error))
+
+        self.platform.on(Events.refreshError, record("refresh"))
+        client.on(WebSocketEvents.getTokenError, record("token"))
+        client.on(WebSocketEvents.recoverConnectionError, record("recovery"))
+        client.on(WebSocketEvents.createConnectionError, record("creation"))
+
+        with (
+            mock.patch.object(Session, "send", side_effect=ReadTimeout("refresh request timed out")),
+            mock.patch("websockets.connect") as dialed,
+        ):
+            with self.assertRaises(ApiException) as failure:
+                await client.recover_connection()
+        dialed.assert_not_called()
+        self.assertEqual(seen, [(event, loop, failure.exception) for event in ("refresh", "token", "recovery")])
+
+    async def test_refresh_from_a_superseded_login_cannot_open_a_websocket(self):
+        client = self.sdk.create_web_socket_client()
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        errors = []
+        self.platform.on(Events.refreshError, lambda error: errors.append((asyncio.get_running_loop(), error)))
+
+        def send(_session, request, **_kwargs):
+            grant = parse_qs(request.body)["grant_type"]
+            if grant == ["refresh_token"]:
+                loop.call_soon_threadsafe(started.set)
+                self.assertTrue(release.wait(5), "new login did not complete")
+                return token_response(request, {"access_token": "stale", "expires_in": 3600})
+            self.assertEqual(grant, ["urn:ietf:params:oauth:grant-type:jwt-bearer"])
+            return token_response(request, {"access_token": "new-login", "token_type": "bearer", "expires_in": 3600})
+
+        with mock.patch.object(Session, "send", send), mock.patch("websockets.connect") as dialed:
+            task = asyncio.create_task(client.create_new_connection())
+            try:
+                async with asyncio.timeout(5):
+                    await started.wait()
+                    self.platform.login(jwt="jwt")
+                    release.set()
+                    with self.assertRaisesRegex(RuntimeError, "Authentication changed during token refresh") as failure:
+                        await task
+            finally:
+                release.set()
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        dialed.assert_not_called()
+        self.assertEqual(self.platform.auth().access_token(), "new-login")
+        self.assertEqual(errors, [(loop, failure.exception)])
+
+    async def test_cancelled_refresh_cannot_dial_or_apply_credentials(self):
+        client = self.sdk.create_web_socket_client()
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        release = threading.Event()
+        events = []
+        for event in (Events.refreshSuccess, Events.refreshError):
+            self.platform.on(event, events.append)
+        for event in (WebSocketEvents.getTokenError, WebSocketEvents.createConnectionError):
+            client.on(event, events.append)
+
+        def send(_session, request, **_kwargs):
+            loop.call_soon_threadsafe(started.set)
+            try:
+                self.assertTrue(release.wait(5), "cancelled task did not return")
+                return token_response(request, {"access_token": "discarded", "expires_in": 3600})
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+
+        with mock.patch.object(Session, "send", send), mock.patch("websockets.connect") as dialed:
+            task = asyncio.create_task(client.create_new_connection())
+            try:
+                async with asyncio.timeout(5):
+                    await started.wait()
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    release.set()
+                    await finished.wait()
+            finally:
+                release.set()
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        dialed.assert_not_called()
+        self.assertEqual(self.platform.auth().access_token(), "expired")
+        self.assertEqual(events, [])
 
 
 if __name__ == "__main__":

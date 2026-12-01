@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import urllib.parse
 from threading import Lock
@@ -250,27 +251,41 @@ class Platform(Observable):
                 - Triggers the refreshSuccess or refreshError event based on the outcome of the refresh attempt.
         """
         try:
-            with self._auth_lock:
-                if not self._auth.refresh_token_valid():
-                    raise Exception('Refresh token has expired')
-                refresh_token = self._auth.refresh_token()
-                login_generation = self._login_generation
-            response = self._request_token(TOKEN_ENDPOINT, body={
+            body, login_generation = self._prepare_refresh()
+            response = self._request_token(TOKEN_ENDPOINT, body=body)
+            return self._finish_refresh(response, login_generation)
+        except Exception as error:
+            self.trigger(Events.refreshError, error)
+            raise
+
+    def _prepare_refresh(self):
+        with self._auth_lock:
+            if not self._auth.refresh_token_valid():
+                raise Exception('Refresh token has expired')
+            return {
                 'grant_type': 'refresh_token',
-                'refresh_token': refresh_token,
+                'refresh_token': self._auth.refresh_token(),
                 'access_token_ttl': ACCESS_TOKEN_TTL,
-                'refresh_token_ttl': REFRESH_TOKEN_TTL
-            })
-            auth_data = response.json_dict()
-            with self._auth_lock:
-                if login_generation != self._login_generation:
-                    raise RuntimeError('Authentication changed during token refresh')
-                self._auth.set_data(auth_data)
-            self.trigger(Events.refreshSuccess, response)
-            return response
-        except Exception as e:
-            self.trigger(Events.refreshError, e)
-            raise e
+                'refresh_token_ttl': REFRESH_TOKEN_TTL,
+            }, self._login_generation
+
+    def _finish_refresh(self, response, login_generation):
+        auth_data = response.json_dict()
+        with self._auth_lock:
+            if login_generation != self._login_generation:
+                raise RuntimeError('Authentication changed during token refresh')
+            self._auth.set_data(auth_data)
+        self.trigger(Events.refreshSuccess, response)
+        return response
+
+    async def _refresh_async(self):
+        try:
+            body, login_generation = self._prepare_refresh()
+            response = await asyncio.to_thread(self._request_token, TOKEN_ENDPOINT, body=body)
+            self._finish_refresh(response, login_generation)
+        except Exception as error:
+            self.trigger(Events.refreshError, error)
+            raise
 
     def logout(self):
         """
@@ -334,6 +349,26 @@ class Platform(Observable):
     def post(self, url, body=None, query_params=None, headers=None, skip_auth_check=False):
         request = self._client.create_request('POST', url, query_params=query_params, headers=headers, body=body)
         return self.send_request(request, skip_auth_check=skip_auth_check)
+
+    async def _post_async(self, url, body=None):
+        # WebSocket setup needs the transport off-loop and auth callbacks on-loop.
+        with self._auth_lock:
+            login_generation = self._login_generation
+            needs_refresh = not self._auth.access_token_valid()
+        if needs_refresh:
+            await self._refresh_async()
+
+        request = self._client.create_request('POST', url, body=body)
+        with self._auth_lock:
+            if login_generation != self._login_generation:
+                raise RuntimeError('Authentication changed during WebSocket token request')
+            request.headers['Authorization'] = self._auth_header()
+
+        response = await asyncio.to_thread(self.send_request, request, skip_auth_check=True)
+        with self._auth_lock:
+            if login_generation != self._login_generation:
+                raise RuntimeError('Authentication changed during WebSocket token request')
+        return response
 
     def put(self, url, body=None, query_params=None, headers=None, skip_auth_check=False):
         request = self._client.create_request('PUT', url, query_params=query_params, headers=headers, body=body)
