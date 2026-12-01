@@ -27,6 +27,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - Installation requires Requests 2.33.0 or later and urllib3 2.8.0 or later within their 2.x series to pick up security fixes in existing environments.
 - Development defaults to Python 3.15. Development and release checks use a locked uv environment.
 - API exception messages omit headers, query strings, and fragments from formatted request details. See [Error handling](#error-handling) for access to the original request.
+- HTTP requests honor header names regardless of case, preserve caller inputs, and correctly encode query parameters, including lists as repeated values.
 
 ### Earlier releases
 

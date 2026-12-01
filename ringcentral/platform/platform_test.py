@@ -290,6 +290,25 @@ class TestPlatform(TestCase):
         act = sdk.platform().create_url(url, add_server=True)
         self.assertEqual(exp, act)
 
+    def test_post_preserves_caller_headers_with_mixed_casing(self, mock):
+        platform = self.get_sdk(mock).platform()
+        self.add(mock, 'POST', '/restapi/v1.0/example', {'ok': True})
+        headers = {
+            'accept': 'application/json',
+            'content-type': 'application/x-www-form-urlencoded',
+            'Accept-Language': 'en-US',
+        }
+        original_headers = headers.copy()
+
+        platform.post('/example', body={'message': 'a+b & c'}, headers=headers)
+
+        request = mock.last_request
+        self.assertEqual('application/json', request.headers['Accept'])
+        self.assertEqual('application/x-www-form-urlencoded', request.headers['Content-Type'])
+        self.assertEqual('en-US', request.headers['Accept-Language'])
+        self.assertEqual({'message': ['a+b & c']}, parse_qs(request.text))
+        self.assertEqual(original_headers, headers)
+
     def test_delete_with_body(self,mock):
         sdk = self.get_sdk(mock)
         self.delete_mock_with_body(mock)
