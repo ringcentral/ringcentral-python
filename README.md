@@ -26,6 +26,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - A successful login replaces the prior authentication data. A failed request or malformed response leaves the current session intact.
 - This release carries forward the 0.9.3 certificate bundle fix by requiring `certifi>=2026.10.19`.
 - Installation requires Requests 2.33.0 or later and urllib3 2.8.0 or later within their 2.x series to pick up security fixes in existing environments.
+- HTTP requests use configurable connect and read timeouts. See [HTTP timeouts](#http-timeouts).
 - Development defaults to Python 3.15. Development and release checks use a locked uv environment.
 - API exception messages omit headers, query strings, and fragments from formatted request details. See [Error handling](#error-handling) for access to the original request.
 - HTTP requests honor header names regardless of case, preserve caller inputs, and correctly encode query parameters, including lists as repeated values.
@@ -84,6 +85,21 @@ in the exception message. Its formatted request details contain the method and U
 path, with headers, query strings, and fragments omitted. To inspect the original
 request explicitly, call `exc.api_response().request()` on the caught
 `ApiException`.
+
+### HTTP timeouts
+
+The SDK defaults to a 5-second connect timeout and a 30-second read timeout for
+API and token requests. Set `connect_timeout` and `read_timeout` in seconds when
+you create the SDK:
+
+```py
+sdk = SDK('CLIENT_ID', 'CLIENT_SECRET', 'SERVER', connect_timeout=2, read_timeout=10)
+```
+
+The read timeout measures how long the SDK waits for more data. A response can
+take longer overall if data keeps arriving. Both timeouts raise `ApiException`.
+The server may already have applied a write before the request timed out, so
+decide whether a retry is safe for that operation.
 
 
 ## Subscribing for server events

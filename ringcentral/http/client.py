@@ -10,9 +10,13 @@ from .api_response import ApiResponse
 from .api_exception import ApiException
 
 
+DEFAULT_CONNECT_TIMEOUT = 5
+DEFAULT_READ_TIMEOUT = 30
+
+
 class Client:
-    def __init__(self):
-        pass
+    def __init__(self, *, connect_timeout=DEFAULT_CONNECT_TIMEOUT, read_timeout=DEFAULT_READ_TIMEOUT):
+        self._timeout = (connect_timeout, read_timeout)
 
     def send(self, request):
         """
@@ -25,7 +29,7 @@ class Client:
                 obj: The HTTP response object.
 
             Raises:
-                ApiException: If an error occurs during the request or response handling.
+                ApiException: If the request times out or request or response handling fails.
         """
         response = None
 
@@ -52,7 +56,7 @@ class Client:
 
         try:
             session = requests.sessions.Session()
-            response = session.send(request)
+            response = session.send(request, timeout=self._timeout)
             session.close()
 
             return ApiResponse(request, response)
