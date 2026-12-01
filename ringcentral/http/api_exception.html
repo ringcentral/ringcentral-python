@@ -68,20 +68,16 @@
 </span><span id="L-3"><a href="#L-3"><span class="linenos"> 3</span></a>        <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span> <span class="o">=</span> <span class="n">api_response</span>
 </span><span id="L-4"><a href="#L-4"><span class="linenos"> 4</span></a>
 </span><span id="L-5"><a href="#L-5"><span class="linenos"> 5</span></a>        <span class="n">message</span> <span class="o">=</span> <span class="n">previous</span><span class="o">.</span><span class="n">message</span> <span class="k">if</span> <span class="n">previous</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">previous</span><span class="p">,</span> <span class="s1">'message'</span><span class="p">)</span> <span class="k">else</span> <span class="s1">'Unknown error'</span>
-</span><span id="L-6"><a href="#L-6"><span class="linenos"> 6</span></a>        <span class="n">status</span> <span class="o">=</span> <span class="mi">0</span>  <span class="c1"># previous.status if previous else 0</span>
-</span><span id="L-7"><a href="#L-7"><span class="linenos"> 7</span></a>
-</span><span id="L-8"><a href="#L-8"><span class="linenos"> 8</span></a>        <span class="k">if</span> <span class="n">api_response</span><span class="p">:</span>
-</span><span id="L-9"><a href="#L-9"><span class="linenos"> 9</span></a>
-</span><span id="L-10"><a href="#L-10"><span class="linenos">10</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">():</span>
-</span><span id="L-11"><a href="#L-11"><span class="linenos">11</span></a>                <span class="n">message</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">()</span>
-</span><span id="L-12"><a href="#L-12"><span class="linenos">12</span></a>
-</span><span id="L-13"><a href="#L-13"><span class="linenos">13</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span> <span class="ow">and</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span><span class="o">.</span><span class="n">status_code</span><span class="p">:</span>
-</span><span id="L-14"><a href="#L-14"><span class="linenos">14</span></a>                <span class="n">status</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span><span class="o">.</span><span class="n">status_code</span>
-</span><span id="L-15"><a href="#L-15"><span class="linenos">15</span></a>
-</span><span id="L-16"><a href="#L-16"><span class="linenos">16</span></a>        <span class="nb">super</span><span class="p">(</span><span class="n">ApiException</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">message</span><span class="p">)</span>
-</span><span id="L-17"><a href="#L-17"><span class="linenos">17</span></a>
-</span><span id="L-18"><a href="#L-18"><span class="linenos">18</span></a>    <span class="k">def</span><span class="w"> </span><span class="nf">api_response</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="L-19"><a href="#L-19"><span class="linenos">19</span></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span>
+</span><span id="L-6"><a href="#L-6"><span class="linenos"> 6</span></a>
+</span><span id="L-7"><a href="#L-7"><span class="linenos"> 7</span></a>        <span class="k">if</span> <span class="n">api_response</span><span class="p">:</span>
+</span><span id="L-8"><a href="#L-8"><span class="linenos"> 8</span></a>
+</span><span id="L-9"><a href="#L-9"><span class="linenos"> 9</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">():</span>
+</span><span id="L-10"><a href="#L-10"><span class="linenos">10</span></a>                <span class="n">message</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">()</span>
+</span><span id="L-11"><a href="#L-11"><span class="linenos">11</span></a>
+</span><span id="L-12"><a href="#L-12"><span class="linenos">12</span></a>        <span class="nb">super</span><span class="p">(</span><span class="n">ApiException</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">message</span><span class="p">)</span>
+</span><span id="L-13"><a href="#L-13"><span class="linenos">13</span></a>
+</span><span id="L-14"><a href="#L-14"><span class="linenos">14</span></a>    <span class="k">def</span><span class="w"> </span><span class="nf">api_response</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="L-15"><a href="#L-15"><span class="linenos">15</span></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span>
 </span></pre></div>
 
 
@@ -102,20 +98,16 @@
 </span><span id="ApiException-5"><a href="#ApiException-5"><span class="linenos"> 5</span></a>        <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span> <span class="o">=</span> <span class="n">api_response</span>
 </span><span id="ApiException-6"><a href="#ApiException-6"><span class="linenos"> 6</span></a>
 </span><span id="ApiException-7"><a href="#ApiException-7"><span class="linenos"> 7</span></a>        <span class="n">message</span> <span class="o">=</span> <span class="n">previous</span><span class="o">.</span><span class="n">message</span> <span class="k">if</span> <span class="n">previous</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">previous</span><span class="p">,</span> <span class="s1">'message'</span><span class="p">)</span> <span class="k">else</span> <span class="s1">'Unknown error'</span>
-</span><span id="ApiException-8"><a href="#ApiException-8"><span class="linenos"> 8</span></a>        <span class="n">status</span> <span class="o">=</span> <span class="mi">0</span>  <span class="c1"># previous.status if previous else 0</span>
-</span><span id="ApiException-9"><a href="#ApiException-9"><span class="linenos"> 9</span></a>
-</span><span id="ApiException-10"><a href="#ApiException-10"><span class="linenos">10</span></a>        <span class="k">if</span> <span class="n">api_response</span><span class="p">:</span>
-</span><span id="ApiException-11"><a href="#ApiException-11"><span class="linenos">11</span></a>
-</span><span id="ApiException-12"><a href="#ApiException-12"><span class="linenos">12</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">():</span>
-</span><span id="ApiException-13"><a href="#ApiException-13"><span class="linenos">13</span></a>                <span class="n">message</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">()</span>
-</span><span id="ApiException-14"><a href="#ApiException-14"><span class="linenos">14</span></a>
-</span><span id="ApiException-15"><a href="#ApiException-15"><span class="linenos">15</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span> <span class="ow">and</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span><span class="o">.</span><span class="n">status_code</span><span class="p">:</span>
-</span><span id="ApiException-16"><a href="#ApiException-16"><span class="linenos">16</span></a>                <span class="n">status</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span><span class="o">.</span><span class="n">status_code</span>
-</span><span id="ApiException-17"><a href="#ApiException-17"><span class="linenos">17</span></a>
-</span><span id="ApiException-18"><a href="#ApiException-18"><span class="linenos">18</span></a>        <span class="nb">super</span><span class="p">(</span><span class="n">ApiException</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">message</span><span class="p">)</span>
-</span><span id="ApiException-19"><a href="#ApiException-19"><span class="linenos">19</span></a>
-</span><span id="ApiException-20"><a href="#ApiException-20"><span class="linenos">20</span></a>    <span class="k">def</span><span class="w"> </span><span class="nf">api_response</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="ApiException-21"><a href="#ApiException-21"><span class="linenos">21</span></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span>
+</span><span id="ApiException-8"><a href="#ApiException-8"><span class="linenos"> 8</span></a>
+</span><span id="ApiException-9"><a href="#ApiException-9"><span class="linenos"> 9</span></a>        <span class="k">if</span> <span class="n">api_response</span><span class="p">:</span>
+</span><span id="ApiException-10"><a href="#ApiException-10"><span class="linenos">10</span></a>
+</span><span id="ApiException-11"><a href="#ApiException-11"><span class="linenos">11</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">():</span>
+</span><span id="ApiException-12"><a href="#ApiException-12"><span class="linenos">12</span></a>                <span class="n">message</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">()</span>
+</span><span id="ApiException-13"><a href="#ApiException-13"><span class="linenos">13</span></a>
+</span><span id="ApiException-14"><a href="#ApiException-14"><span class="linenos">14</span></a>        <span class="nb">super</span><span class="p">(</span><span class="n">ApiException</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">message</span><span class="p">)</span>
+</span><span id="ApiException-15"><a href="#ApiException-15"><span class="linenos">15</span></a>
+</span><span id="ApiException-16"><a href="#ApiException-16"><span class="linenos">16</span></a>    <span class="k">def</span><span class="w"> </span><span class="nf">api_response</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="ApiException-17"><a href="#ApiException-17"><span class="linenos">17</span></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span>
 </span></pre></div>
 
 
@@ -137,17 +129,13 @@
 </span><span id="ApiException.__init__-5"><a href="#ApiException.__init__-5"><span class="linenos"> 5</span></a>        <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span> <span class="o">=</span> <span class="n">api_response</span>
 </span><span id="ApiException.__init__-6"><a href="#ApiException.__init__-6"><span class="linenos"> 6</span></a>
 </span><span id="ApiException.__init__-7"><a href="#ApiException.__init__-7"><span class="linenos"> 7</span></a>        <span class="n">message</span> <span class="o">=</span> <span class="n">previous</span><span class="o">.</span><span class="n">message</span> <span class="k">if</span> <span class="n">previous</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">previous</span><span class="p">,</span> <span class="s1">'message'</span><span class="p">)</span> <span class="k">else</span> <span class="s1">'Unknown error'</span>
-</span><span id="ApiException.__init__-8"><a href="#ApiException.__init__-8"><span class="linenos"> 8</span></a>        <span class="n">status</span> <span class="o">=</span> <span class="mi">0</span>  <span class="c1"># previous.status if previous else 0</span>
-</span><span id="ApiException.__init__-9"><a href="#ApiException.__init__-9"><span class="linenos"> 9</span></a>
-</span><span id="ApiException.__init__-10"><a href="#ApiException.__init__-10"><span class="linenos">10</span></a>        <span class="k">if</span> <span class="n">api_response</span><span class="p">:</span>
-</span><span id="ApiException.__init__-11"><a href="#ApiException.__init__-11"><span class="linenos">11</span></a>
-</span><span id="ApiException.__init__-12"><a href="#ApiException.__init__-12"><span class="linenos">12</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">():</span>
-</span><span id="ApiException.__init__-13"><a href="#ApiException.__init__-13"><span class="linenos">13</span></a>                <span class="n">message</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">()</span>
-</span><span id="ApiException.__init__-14"><a href="#ApiException.__init__-14"><span class="linenos">14</span></a>
-</span><span id="ApiException.__init__-15"><a href="#ApiException.__init__-15"><span class="linenos">15</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span> <span class="ow">and</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span><span class="o">.</span><span class="n">status_code</span><span class="p">:</span>
-</span><span id="ApiException.__init__-16"><a href="#ApiException.__init__-16"><span class="linenos">16</span></a>                <span class="n">status</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">response</span><span class="p">()</span><span class="o">.</span><span class="n">status_code</span>
-</span><span id="ApiException.__init__-17"><a href="#ApiException.__init__-17"><span class="linenos">17</span></a>
-</span><span id="ApiException.__init__-18"><a href="#ApiException.__init__-18"><span class="linenos">18</span></a>        <span class="nb">super</span><span class="p">(</span><span class="n">ApiException</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">message</span><span class="p">)</span>
+</span><span id="ApiException.__init__-8"><a href="#ApiException.__init__-8"><span class="linenos"> 8</span></a>
+</span><span id="ApiException.__init__-9"><a href="#ApiException.__init__-9"><span class="linenos"> 9</span></a>        <span class="k">if</span> <span class="n">api_response</span><span class="p">:</span>
+</span><span id="ApiException.__init__-10"><a href="#ApiException.__init__-10"><span class="linenos">10</span></a>
+</span><span id="ApiException.__init__-11"><a href="#ApiException.__init__-11"><span class="linenos">11</span></a>            <span class="k">if</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">():</span>
+</span><span id="ApiException.__init__-12"><a href="#ApiException.__init__-12"><span class="linenos">12</span></a>                <span class="n">message</span> <span class="o">=</span> <span class="n">api_response</span><span class="o">.</span><span class="n">error</span><span class="p">()</span>
+</span><span id="ApiException.__init__-13"><a href="#ApiException.__init__-13"><span class="linenos">13</span></a>
+</span><span id="ApiException.__init__-14"><a href="#ApiException.__init__-14"><span class="linenos">14</span></a>        <span class="nb">super</span><span class="p">(</span><span class="n">ApiException</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">message</span><span class="p">)</span>
 </span></pre></div>
 
 
@@ -165,8 +153,8 @@
 
     </div>
     <a class="headerlink" href="#ApiException.api_response"></a>
-            <div class="pdoc-code codehilite"><pre><span></span><span id="ApiException.api_response-20"><a href="#ApiException.api_response-20"><span class="linenos">20</span></a>    <span class="k">def</span><span class="w"> </span><span class="nf">api_response</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="ApiException.api_response-21"><a href="#ApiException.api_response-21"><span class="linenos">21</span></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span>
+            <div class="pdoc-code codehilite"><pre><span></span><span id="ApiException.api_response-16"><a href="#ApiException.api_response-16"><span class="linenos">16</span></a>    <span class="k">def</span><span class="w"> </span><span class="nf">api_response</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="ApiException.api_response-17"><a href="#ApiException.api_response-17"><span class="linenos">17</span></a>        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">__apiResponse</span>
 </span></pre></div>
 
 
