@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # encoding: utf-8
-from .._observable import Observable, _offload_with_callbacks
+from .._observable import Observable, _offload_web_socket_token
 import websockets
 from .web_socket_subscription import WebSocketSubscription
 from .events import WebSocketEvents
@@ -87,12 +87,14 @@ class WebSocketClient(Observable):
     async def _get_web_socket_token_async(self):
         get_token = self.get_web_socket_token
         if getattr(get_token, "__func__", None) is not WebSocketClient._default_token_getter:
-            return await _offload_with_callbacks(get_token)
+            if getattr(type(self._platform), "_run_custom_web_socket_token", None) is not None:
+                return await self._platform._run_custom_web_socket_token(get_token)
+            return await _offload_web_socket_token(self._platform, get_token)
 
         try:
             if getattr(type(self._platform), "_post_web_socket_token", None) is None:
-                response = await _offload_with_callbacks(
-                    lambda: self._platform.post(_WEBSOCKET_TOKEN_ENDPOINT, body={})
+                response = await _offload_web_socket_token(
+                    self._platform, lambda: self._platform.post(_WEBSOCKET_TOKEN_ENDPOINT, body={})
                 )
             else:
                 response = await self._platform._post_web_socket_token(_WEBSOCKET_TOKEN_ENDPOINT)

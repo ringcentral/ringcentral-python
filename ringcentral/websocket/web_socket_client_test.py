@@ -1657,6 +1657,19 @@ def token_response(request, payload):
     return response
 
 
+class DelegatingPlatform:
+    def __init__(self, platform):
+        self.platform = platform
+
+    def post(self, path, body=None):
+        return self.platform.post(path, body=body)
+
+
+class DelegatingTokenGetter(WebSocketClient):
+    def get_web_socket_token(self):
+        return super().get_web_socket_token()
+
+
 class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.sdk = SDK("client", "secret", "https://example.test")
@@ -1795,11 +1808,7 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["override", ("refresh", loop), ("token", loop), ("setup", loop)])
 
     async def test_platform_adapter_keeps_delegated_refresh_callbacks_on_the_loop(self):
-        class PlatformAdapter:
-            def post(adapter, path, body=None):
-                return self.platform.post(path, body=body)
-
-        client = WebSocketClient(PlatformAdapter())
+        client = WebSocketClient(DelegatingPlatform(self.platform))
         loop = asyncio.get_running_loop()
         seen = []
         self.platform.on(Events.refreshError, lambda _: seen.append(asyncio.get_running_loop()))
@@ -1808,6 +1817,41 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ApiException):
                 await client.recover_connection()
         self.assertEqual(seen, [loop])
+
+    async def test_throwing_refresh_error_observer_preserves_original_http_error(self):
+        loop = asyncio.get_running_loop()
+        observed = []
+
+        def fail_after_refresh_error(error):
+            observed.append(("refresh", asyncio.get_running_loop(), error))
+            raise RuntimeError("observer failed")
+
+        self.platform.on(Events.refreshError, fail_after_refresh_error)
+        clients = (
+            self.sdk.create_web_socket_client(),
+            DelegatingTokenGetter(self.platform),
+            WebSocketClient(DelegatingPlatform(self.platform)),
+        )
+        for client in clients:
+            with self.subTest(client=type(client).__name__):
+                observed.clear()
+                client.on(WebSocketEvents.getTokenError, lambda error: observed.append(("token", asyncio.get_running_loop(), error)))
+                client.on(WebSocketEvents.recoverConnectionError, lambda error: observed.append(("setup", asyncio.get_running_loop(), error)))
+                with (
+                    mock.patch.object(Session, "send", side_effect=ReadTimeout("refresh request timed out")),
+                    mock.patch("websockets.connect") as dialed,
+                ):
+                    with self.assertRaises(ApiException) as failure:
+                        await client.recover_connection()
+                dialed.assert_not_called()
+                self.assertEqual([(event, callback_loop) for event, callback_loop, _ in observed], [
+                    ("refresh", loop), ("token", loop), ("setup", loop),
+                ])
+                for _, _, error in observed:
+                    self.assertIs(error, failure.exception)
+
+        with self.assertRaisesRegex(RuntimeError, "observer failed"):
+            self.platform.trigger(Events.refreshError, RuntimeError("manual event"))
 
     async def test_platform_request_overrides_are_used_with_callbacks_on_the_loop(self):
         loop = asyncio.get_running_loop()
@@ -1945,9 +1989,30 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(self.platform, "post", wraps=self.platform.post):
             await self.assert_cancelled_setup_preserves_rotated_refresh()
 
-    async def assert_cancelled_setup_preserves_rotated_refresh(self):
-        cancelled_client = self.sdk.create_web_socket_client()
-        recovering_client = self.sdk.create_web_socket_client()
+    async def test_cancelled_setup_with_token_getter_override_preserves_a_rotated_refresh_token(self):
+        await self.assert_cancelled_setup_preserves_rotated_refresh(lambda: DelegatingTokenGetter(self.platform))
+
+    async def test_cancelled_setup_with_platform_adapter_preserves_a_rotated_refresh_token(self):
+        adapter = DelegatingPlatform(self.platform)
+        await self.assert_cancelled_setup_preserves_rotated_refresh(lambda: WebSocketClient(adapter))
+
+    async def test_cancelled_token_getter_and_stock_recovery_share_a_rotated_refresh_token(self):
+        await self.assert_cancelled_setup_preserves_rotated_refresh(
+            lambda: DelegatingTokenGetter(self.platform), self.sdk.create_web_socket_client,
+        )
+
+    async def test_cancelled_stock_setup_and_token_getter_share_a_rotated_refresh_token(self):
+        await self.assert_cancelled_setup_preserves_rotated_refresh(
+            self.sdk.create_web_socket_client, lambda: DelegatingTokenGetter(self.platform),
+        )
+
+    async def assert_cancelled_setup_preserves_rotated_refresh(self, create_client=None, create_recovering_client=None):
+        if create_client is None:
+            create_client = self.sdk.create_web_socket_client
+        if create_recovering_client is None:
+            create_recovering_client = create_client
+        cancelled_client = create_client()
+        recovering_client = create_recovering_client()
         loop = asyncio.get_running_loop()
         started = asyncio.Event()
         recovering = asyncio.Event()
@@ -2020,8 +2085,14 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, [])
 
     async def test_post_override_cannot_dial_with_a_token_from_a_previous_login(self):
+        with mock.patch.object(self.platform, "post", wraps=self.platform.post):
+            await self.assert_token_from_a_previous_login_cannot_dial(self.sdk.create_web_socket_client())
+
+    async def test_token_getter_override_cannot_dial_with_a_token_from_a_previous_login(self):
+        await self.assert_token_from_a_previous_login_cannot_dial(DelegatingTokenGetter(self.platform))
+
+    async def assert_token_from_a_previous_login_cannot_dial(self, client):
         self.platform.auth().set_data({"access_token": "old-login", "expires_in": 3600})
-        client = self.sdk.create_web_socket_client()
         loop = asyncio.get_running_loop()
         started = asyncio.Event()
         release = threading.Event()
@@ -2037,7 +2108,6 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
             return token_response(request, {"access_token": "new-login", "token_type": "bearer", "expires_in": 3600})
 
         with (
-            mock.patch.object(self.platform, "post", wraps=self.platform.post),
             mock.patch.object(Session, "send", send),
             mock.patch("websockets.connect", side_effect=AssertionError("superseded setup dialed")) as dialed,
         ):
