@@ -13,8 +13,10 @@ from .events import WebSocketEvents
 
 class WebSocketTransportTest(unittest.IsolatedAsyncioTestCase):
     async def test_sdk_and_returned_connection_exchange_messages_and_close(self):
+        connection_details = json.dumps([{"type": "ConnectionDetails", "status": 200}, {}])
+
         async def echo(connection):
-            await connection.send("connected")
+            await connection.send(connection_details)
             async for message in connection:
                 await connection.send(message)
 
@@ -38,7 +40,7 @@ class WebSocketTransportTest(unittest.IsolatedAsyncioTestCase):
                     connection = client.get_connection()
                     info = client.get_connection_info()
                     self.assertIs(info["connection"], connection)
-                    self.assertEqual(info["connection_details"], "connected")
+                    self.assertEqual(info["connection_details"], connection_details)
 
                     await client.send_message({"type": "Heartbeat"})
                     self.assertEqual(json.loads(await messages.get()), {"type": "Heartbeat"})

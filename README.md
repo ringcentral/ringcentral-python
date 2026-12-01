@@ -19,7 +19,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - The SDK requires CPython 3.11 or later. CI tests CPython 3.11 through 3.15.
 - WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
 - The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
-- WebSocket setup waits up to 10 seconds for the initial server frame and closes the newly opened socket if setup times out, fails, or is cancelled.
+- WebSocket setup waits up to 10 seconds for the initial `ConnectionDetails` frame and closes the newly opened socket if setup times out, fails, or is cancelled.
 - The SDK supports `websockets` versions 15 through 17. See [Subscribing for server events](#subscribing-for-server-events) if you use the underlying connection directly.
 - Upgraded to `observable` 1.x while preserving SDK callback registration and dispatch behavior.
 - Removed the unused `presence_subscription_mock()` and `subscription_mock()` methods from `ringcentral.test.TestCase`.

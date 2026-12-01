@@ -102,6 +102,10 @@ EVENT_FILTERS = ["/restapi/v1.0/account/~/extension/~/presence"]
 OTHER_FILTERS = ["/restapi/v1.0/account/~/extension/~/message-store"]
 
 
+def connection_details_frame():
+    return json.dumps([{"type": "ConnectionDetails", "status": 200}, {}])
+
+
 def subscription_creation_frame(message_id, status=200):
     return json.dumps([
         {
@@ -166,7 +170,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         connection_task = asyncio.create_task(self.client.create_new_connection())
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
         return connection_task
 
@@ -200,7 +204,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.createConnectionError, connection_errors)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         fake_socket.push("raw-message")
         await self.wait_until_frames_delivered(fake_socket)
         await self.stop_receive_loop(connection_task)
@@ -219,7 +223,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveMessage, healthy)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         fake_socket.push("raw-message")
         await self.wait_until_frames_delivered(fake_socket)
         await self.stop_receive_loop(connection_task)
@@ -235,7 +239,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveMessageError, receive_errors)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         fake_socket.push("first-message")
         fake_socket.push("second-message")
         await self.wait_until_frames_delivered(fake_socket)
@@ -259,7 +263,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveMessageError, receive_errors)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         fake_socket.push("raw-message")
         await self.wait_until_frames_delivered(fake_socket)
         await self.stop_receive_loop(connection_task)
@@ -287,7 +291,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.connectionCreated, connection_created)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: len(connection_created.calls) == 1)
 
         await self.client.create_subscription(events=EVENT_FILTERS)
@@ -333,7 +337,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveMessageError, recording_error_observer)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         fake_socket.push("first-message")
         fake_socket.push("second-message")
         await self.wait_until_frames_delivered(fake_socket)
@@ -360,7 +364,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_create_subscription_requires_events_argument(self):
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         with self.assertRaises(TypeError):
@@ -378,7 +382,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveSubscriptionNotification, notifications)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         for invalid_events in (None, []):
@@ -451,7 +455,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveSubscriptionNotification, notifications)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         await self.client.create_subscription(events=EVENT_FILTERS)
@@ -524,7 +528,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveSubscriptionNotification, notifications)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         await self.client.create_subscription(events=EVENT_FILTERS)
@@ -562,7 +566,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.receiveSubscriptionNotification, notifications)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         await self.client.create_subscription(events=EVENT_FILTERS)
@@ -602,7 +606,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.subscriptionCreated, created)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         result = await self.client.create_subscription(events=EVENT_FILTERS)
@@ -632,7 +636,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.connectionCreated, on_connected)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         sockets.append(fake_socket)
 
         result = await connection_task
@@ -653,7 +657,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.createConnectionError, connection_errors)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
         self.assertTrue(self.client._is_ready)
 
@@ -674,7 +678,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.client.on(WebSocketEvents.closeConnectionError, close_errors)
 
         fake_socket, connection_task = await self.start_receive_loop()
-        fake_socket.push("[/heartbeat]")
+        fake_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         await self.client.close_connection()
@@ -707,7 +711,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
 
         first_socket, connection_task = await self.start_receive_loop()
         sockets.append(first_socket)
-        first_socket.push("[/heartbeat]")
+        first_socket.push(connection_details_frame())
         await self.wait_until(lambda: self.client._is_ready)
 
         await self.client.close_connection()
@@ -722,7 +726,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch("websockets.connect", connect_again):
             recovery_task = asyncio.create_task(self.client.recover_connection())
-            second_socket.push("[/heartbeat]")
+            second_socket.push(connection_details_frame())
             await self.wait_until(lambda: self.client._is_ready)
             result = await recovery_task
 
@@ -790,7 +794,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
             mock.patch("websockets.connect", connect),
             mock.patch("ringcentral.websocket.web_socket_client._CONNECTION_DETAILS_TIMEOUT", 0),
         ):
-            async with asyncio.timeout(1):
+            async with asyncio.timeout(5):
                 with self.assertRaises(TimeoutError) as failure:
                     await self.client.open_connection("wss://fake-websocket", "fake-ws-token")
 
@@ -816,7 +820,7 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch("websockets.connect", connect), mock.patch.object(fake_socket, "recv", wait_for_frame):
             task = asyncio.create_task(self.client.create_new_connection())
             try:
-                async with asyncio.timeout(1):
+                async with asyncio.timeout(5):
                     await receive_started.wait()
                 task.cancel("cancel setup")
                 with self.assertRaisesRegex(asyncio.CancelledError, "cancel setup"):
@@ -851,6 +855,79 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.client.get_connection_info())
         self.assertEqual(creation_errors.calls, [])
         self.assertEqual(recovery_errors.calls, [(handshake_error,)])
+
+
+    async def test_wrong_first_frame_does_not_publish_ready_connection(self):
+        fake_socket = FakeWebSocket()
+        fake_socket.push(json.dumps([{"type": "Heartbeat"}]))
+        connected = RecordingHandler()
+        connection_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.connectionCreated, connected)
+        self.client.on(WebSocketEvents.createConnectionError, connection_errors)
+
+        with mock.patch("websockets.connect", new=mock.AsyncMock(return_value=fake_socket)):
+            async with asyncio.timeout(5):
+                with self.assertRaisesRegex(ValueError, "ConnectionDetails") as failure:
+                    await self.client.create_new_connection()
+
+        self.assertTrue(fake_socket.closed)
+        self.assertIsNone(self.client.get_connection_info())
+        self.assertEqual(connected.calls, [])
+        self.assertEqual(connection_errors.calls, [(failure.exception,)])
+
+    async def test_connection_created_handler_failure_closes_socket(self):
+        fake_socket = FakeWebSocket()
+        fake_socket.push(connection_details_frame())
+        handler_error = RuntimeError("connectionCreated failure")
+        connected = RecordingHandler(handler_error)
+        connection_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.connectionCreated, connected)
+        self.client.on(WebSocketEvents.createConnectionError, connection_errors)
+
+        with mock.patch("websockets.connect", new=mock.AsyncMock(return_value=fake_socket)):
+            with self.assertRaises(RuntimeError) as failure:
+                await self.client.create_new_connection()
+
+        self.assertIs(failure.exception, handler_error)
+        self.assertEqual(connection_errors.calls, [(handler_error,)])
+        self.assertTrue(fake_socket.closed)
+        self.assertIsNone(self.client.get_connection_info())
+
+    async def test_cancel_during_setup_failure_cleanup_still_closes_socket(self):
+        fake_socket = FakeWebSocket()
+        handshake_error = RuntimeError("handshake failure")
+        fake_socket.fail_next_receive(handshake_error)
+        connection_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.createConnectionError, connection_errors)
+        close_started = asyncio.Event()
+        close_gate = asyncio.Event()
+        close = fake_socket.close
+
+        async def wait_to_close():
+            close_started.set()
+            await close_gate.wait()
+            await close()
+
+        with (
+            mock.patch("websockets.connect", new=mock.AsyncMock(return_value=fake_socket)),
+            mock.patch.object(fake_socket, "close", wait_to_close),
+        ):
+            task = asyncio.create_task(self.client.create_new_connection())
+            try:
+                async with asyncio.timeout(5):
+                    await close_started.wait()
+                    task.cancel()
+                    await asyncio.sleep(0)
+                    close_gate.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+            finally:
+                close_gate.set()
+                await asyncio.gather(task, return_exceptions=True)
+
+        self.assertTrue(fake_socket.closed)
+        self.assertIsNone(self.client.get_connection_info())
+        self.assertEqual(connection_errors.calls, [(handshake_error,)])
 
 
 if __name__ == "__main__":
