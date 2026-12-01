@@ -3,7 +3,8 @@ import sys
 import urllib.parse
 from threading import Lock
 from urllib.parse import urlparse
-from .._observable import Observable
+from weakref import WeakValueDictionary
+from .._observable import Observable, _call_on_callback_loop
 from functools import reduce
 from .auth import Auth
 from .events import Events
@@ -54,6 +55,7 @@ class Platform(Observable):
         self._auth = Auth()
         self._auth_lock = Lock()
         self._login_generation = 0
+        self._async_refresh_locks = WeakValueDictionary()
         self._account = ACCOUNT_ID
         self._known_prefixes = known_prefixes if known_prefixes else KNOWN_PREFIXES
         self._userAgent = ((self._name + ('/' + self._version if self._version else '') + ' ') if self._name else '') + \
@@ -251,23 +253,24 @@ class Platform(Observable):
                 - Triggers the refreshSuccess or refreshError event based on the outcome of the refresh attempt.
         """
         try:
-            body, login_generation = self._prepare_refresh()
+            with self._auth_lock:
+                body, login_generation = self._prepare_refresh()
             response = self._request_token(TOKEN_ENDPOINT, body=body)
-            return self._finish_refresh(response, login_generation)
+            return _call_on_callback_loop(self._finish_refresh, response, login_generation)
         except Exception as error:
             self.trigger(Events.refreshError, error)
             raise
 
     def _prepare_refresh(self):
-        with self._auth_lock:
-            if not self._auth.refresh_token_valid():
-                raise Exception('Refresh token has expired')
-            return {
-                'grant_type': 'refresh_token',
-                'refresh_token': self._auth.refresh_token(),
-                'access_token_ttl': ACCESS_TOKEN_TTL,
-                'refresh_token_ttl': REFRESH_TOKEN_TTL,
-            }, self._login_generation
+        # The caller holds _auth_lock while taking this snapshot.
+        if not self._auth.refresh_token_valid():
+            raise Exception('Refresh token has expired')
+        return {
+            'grant_type': 'refresh_token',
+            'refresh_token': self._auth.refresh_token(),
+            'access_token_ttl': ACCESS_TOKEN_TTL,
+            'refresh_token_ttl': REFRESH_TOKEN_TTL,
+        }, self._login_generation
 
     def _finish_refresh(self, response, login_generation):
         auth_data = response.json_dict()
@@ -278,14 +281,28 @@ class Platform(Observable):
         self.trigger(Events.refreshSuccess, response)
         return response
 
-    async def _refresh_async(self):
-        try:
-            body, login_generation = self._prepare_refresh()
-            response = await asyncio.to_thread(self._request_token, TOKEN_ENDPOINT, body=body)
-            self._finish_refresh(response, login_generation)
-        except Exception as error:
-            self.trigger(Events.refreshError, error)
-            raise
+    async def _refresh_for_web_socket(self, login_generation):
+        loop = asyncio.get_running_loop()
+        with self._auth_lock:
+            # Active setup tasks share a lock. Idle locks can be collected and do
+            # not tie this Platform to one event loop for its entire lifetime.
+            lock = self._async_refresh_locks.get(loop)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._async_refresh_locks[loop] = lock
+        async with lock:
+            try:
+                with self._auth_lock:
+                    if login_generation != self._login_generation:
+                        raise RuntimeError('Authentication changed during token refresh')
+                    if self._auth.access_token_valid():
+                        return
+                    body, current_generation = self._prepare_refresh()
+                response = await asyncio.to_thread(self._request_token, TOKEN_ENDPOINT, body=body)
+                self._finish_refresh(response, current_generation)
+            except Exception as error:
+                self.trigger(Events.refreshError, error)
+                raise
 
     def logout(self):
         """
@@ -308,7 +325,9 @@ class Platform(Observable):
             response = self._request_token(REVOKE_ENDPOINT, body={
                 'token': self._auth.access_token()
             })
-            self._auth.reset()
+            with self._auth_lock:
+                self._auth.reset()
+                self._login_generation += 1
             self.trigger(Events.logoutSuccess, response)
             return response
         except Exception as e:
@@ -330,6 +349,10 @@ class Platform(Observable):
         """
         if not skip_auth_check:
             self._ensure_authentication()
+        return self._inflate_request(request, include_auth=not skip_auth_check)
+
+    def _inflate_request(self, request, include_auth):
+        if include_auth:
             request.headers['Authorization'] = self._auth_header()
 
         request.headers['User-Agent'] = self._userAgent
@@ -350,21 +373,21 @@ class Platform(Observable):
         request = self._client.create_request('POST', url, query_params=query_params, headers=headers, body=body)
         return self.send_request(request, skip_auth_check=skip_auth_check)
 
-    async def _post_async(self, url, body=None):
+    async def _post_web_socket_token(self, path):
         # WebSocket setup needs the transport off-loop and auth callbacks on-loop.
         with self._auth_lock:
             login_generation = self._login_generation
             needs_refresh = not self._auth.access_token_valid()
         if needs_refresh:
-            await self._refresh_async()
+            await self._refresh_for_web_socket(login_generation)
 
-        request = self._client.create_request('POST', url, body=body)
+        request = self._client.create_request('POST', path, body={})
         with self._auth_lock:
             if login_generation != self._login_generation:
                 raise RuntimeError('Authentication changed during WebSocket token request')
-            request.headers['Authorization'] = self._auth_header()
+            self._inflate_request(request, include_auth=True)
 
-        response = await asyncio.to_thread(self.send_request, request, skip_auth_check=True)
+        response = await asyncio.to_thread(self._client.send, request)
         with self._auth_lock:
             if login_generation != self._login_generation:
                 raise RuntimeError('Authentication changed during WebSocket token request')

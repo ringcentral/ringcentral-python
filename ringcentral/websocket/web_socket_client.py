@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # encoding: utf-8
-from .._observable import Observable
+from .._observable import Observable, _offload_with_callbacks
 import websockets
 from .web_socket_subscription import WebSocketSubscription
 from .events import WebSocketEvents
@@ -72,17 +72,18 @@ class WebSocketClient(Observable):
             self.trigger(WebSocketEvents.getTokenError, e)
             raise
 
+    _default_token_getter = get_web_socket_token
+
     async def _get_web_socket_token_async(self):
         get_token = self.get_web_socket_token
-        if getattr(get_token, "__func__", None) is not WebSocketClient.get_web_socket_token:
-            return await asyncio.to_thread(get_token)
+        if getattr(get_token, "__func__", None) is not WebSocketClient._default_token_getter:
+            return await _offload_with_callbacks(get_token)
 
         try:
-            post_async = getattr(self._platform, "_post_async", None)
-            if post_async is None:
+            if getattr(type(self._platform), "_post_web_socket_token", None) is None:
                 response = await asyncio.to_thread(self._platform.post, _WEBSOCKET_TOKEN_ENDPOINT, body={})
             else:
-                response = await post_async(_WEBSOCKET_TOKEN_ENDPOINT, body={})
+                response = await self._platform._post_web_socket_token(_WEBSOCKET_TOKEN_ENDPOINT)
             return response.json_dict()
         except Exception as error:
             self.trigger(WebSocketEvents.getTokenError, error)
