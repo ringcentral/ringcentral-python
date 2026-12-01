@@ -1,10 +1,15 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import requests_mock
 from observable import EventNotFound, HandlerNotFound
+from requests.sessions import Session
 
 from .. import SDK
+from ..http.api_exception import ApiException
 from ..test import TestCase
 from .events import Events
 
@@ -93,6 +98,56 @@ class TestPlatform(TestCase):
         self.assertTrue(platform.auth().refresh_token_valid())
         self.assertEqual('123', platform.get('/restapi/v2/accounts/~').json_dict()['id'])
         self.assertEqual('bearer ACCESS_TOKEN', mock.last_request.headers['Authorization'])
+
+    def test_successful_login_replaces_previous_auth(self, mock):
+        for refresh_data in ({}, {'refresh_token': 'REFRESH_B', 'refresh_token_expires_in': 60480}):
+            with self.subTest(refresh_data=refresh_data):
+                platform = self.get_sdk(mock).platform()
+                auth = platform.auth()
+                self.add(mock, 'POST', '/restapi/oauth/token', {
+                    'access_token': 'ACCESS_B', 'token_type': 'Bearer', 'expires_in': 3600,
+                    **refresh_data,
+                })
+                self.add(mock, 'GET', '/restapi/v2/accounts/~', {'id': '123'})
+                successes = []
+                platform.on(Events.loginSuccess, successes.append)
+
+                response = platform.login(jwt='jwt-b')
+
+                self.assertEqual([response], successes)
+                self.assertIs(auth, platform.auth())
+                self.assertEqual(refresh_data.get('refresh_token', ''), auth.refresh_token())
+                self.assertEqual(bool(refresh_data), auth.refresh_token_valid())
+                self.assertEqual('', auth.data()['owner_id'])
+                self.assertEqual('', auth.data()['scope'])
+                platform.get('/restapi/v2/accounts/~')
+                self.assertEqual('Bearer ACCESS_B', mock.last_request.headers['Authorization'])
+
+    def test_failed_login_preserves_previous_auth(self, mock):
+        for payload, status, error in (
+            ({'message': 'Invalid JWT'}, 401, ApiException),
+            ({'token_type': 'Bearer'}, 200, ValueError),
+            ({'access_token': ['invalid']}, 200, ValueError),
+            ({'access_token': '   '}, 200, ValueError),
+            ({'access_token': 'ACCESS_B', 'token_type': 'Bearer'}, 200, ValueError),
+            ({'access_token': 'ACCESS_B', 'token_type': None, 'expires_in': 3600}, 200, ValueError),
+            ({'access_token': 'ACCESS_B', 'token_type': 'Bearer', 'expires_in': None}, 200, TypeError),
+        ):
+            with self.subTest(payload=payload, status=status):
+                platform = self.get_sdk(mock).platform()
+                previous_auth = platform.auth().data()
+                self.add(mock, 'POST', '/restapi/oauth/token', payload, status=status)
+                errors = []
+                successes = []
+                platform.on(Events.loginError, errors.append)
+                platform.on(Events.loginSuccess, successes.append)
+
+                with self.assertRaises(error) as failure:
+                    platform.login(jwt='jwt-b')
+
+                self.assertEqual([failure.exception], errors)
+                self.assertEqual([], successes)
+                self.assertEqual(previous_auth, platform.auth().data())
 
     def test_login_url(self, mock):
         platform = SDK('client-id', 'secret', 'https://whatever').platform()
@@ -236,6 +291,48 @@ class TestPlatform(TestCase):
         sdk.platform().refresh()
 
         self.assertEqual('ACCESS_TOKEN_FROM_REFRESH', sdk.platform().auth().data()['access_token'])
+
+    def test_refresh_cannot_replace_a_new_login(self, mock):
+        platform = self.get_sdk(mock).platform()
+        self.refresh_mock(mock)
+        mock.post(
+            'https://whatever/restapi/oauth/token',
+            additional_matcher=lambda request: parse_qs(request.text).get('assertion') == ['jwt-b'],
+            json={
+                'access_token': 'ACCESS_B', 'token_type': 'Bearer', 'expires_in': 3600,
+                'refresh_token': 'REFRESH_B', 'refresh_token_expires_in': 60480,
+            },
+            headers={'Content-Type': 'application/json'},
+        )
+        refresh_started = Event()
+        finish_refresh = Event()
+        errors = []
+        successes = []
+        platform.on(Events.refreshError, errors.append)
+        platform.on(Events.refreshSuccess, successes.append)
+        send = Session.send
+
+        def delay_refresh(session, request, **kwargs):
+            if parse_qs(request.body).get('grant_type') == ['refresh_token']:
+                refresh_started.set()
+                self.assertTrue(finish_refresh.wait(5), 'new login did not finish')
+            return send(session, request, **kwargs)
+
+        with patch.object(Session, 'send', delay_refresh), ThreadPoolExecutor() as executor:
+            refresh = executor.submit(platform.refresh)
+            try:
+                self.assertTrue(refresh_started.wait(5), 'refresh did not reach HTTP transport')
+                platform.login(jwt='jwt-b')
+                new_auth = platform.auth().data()
+            finally:
+                finish_refresh.set()
+
+            with self.assertRaisesRegex(RuntimeError, 'Authentication changed during token refresh') as failure:
+                refresh.result(timeout=5)
+
+        self.assertEqual(new_auth, platform.auth().data())
+        self.assertEqual([failure.exception], errors)
+        self.assertEqual([], successes)
 
     def skip_test_automatic_refresh(self, mock):  # FIXME Put it back
         sdk = self.get_sdk(mock)

@@ -1,5 +1,6 @@
 import sys
 import urllib.parse
+from threading import Lock
 from urllib.parse import urlparse
 from .._observable import Observable
 from functools import reduce
@@ -50,6 +51,8 @@ class Platform(Observable):
         self._secret = secret
         self._client = client
         self._auth = Auth()
+        self._auth_lock = Lock()
+        self._login_generation = 0
         self._account = ACCOUNT_ID
         self._known_prefixes = known_prefixes if known_prefixes else KNOWN_PREFIXES
         self._userAgent = ((self._name + ('/' + self._version if self._version else '') + ' ') if self._name else '') + \
@@ -144,6 +147,9 @@ class Platform(Observable):
         """
             Authenticates a user or application. Call without arguments to use the
             client ID and secret configured on the SDK for the client credentials grant.
+            A successful login replaces the previous authentication data, including any
+            refresh token absent from the new response. Failed requests and malformed
+            responses preserve the previous authentication data.
 
             Args:
                 username (str, optional): The username for authentication. Required if password is provided. Default is ''.
@@ -206,12 +212,18 @@ class Platform(Observable):
             built_url = self.create_url( TOKEN_ENDPOINT, add_server=True )
             response = self._request_token( built_url, body=body)
             auth_data = response.json_dict()
-            if body['grant_type'] == 'client_credentials':
-                if not isinstance(auth_data, dict) or not auth_data.get('access_token'):
-                    raise ValueError('Malformed OAuth response: missing access token')
-                # Use fresh defaults so stored user credentials are cleared on success.
-                auth_data = Auth().set_data(auth_data).data()
-            self._auth.set_data(auth_data)
+            access_token = auth_data.get('access_token') if isinstance(auth_data, dict) else None
+            if not isinstance(access_token, str) or not access_token.strip():
+                raise ValueError('Malformed OAuth response: missing access token')
+            replacement = Auth().set_data(auth_data)
+            token_type = replacement.token_type()
+            if not isinstance(token_type, str) or not token_type.strip():
+                raise ValueError('Malformed OAuth response: missing token type')
+            if not replacement.access_token_valid():
+                raise ValueError('Malformed OAuth response: access token has expired or has no expiry')
+            with self._auth_lock:
+                self._auth.set_data(replacement.data())
+                self._login_generation += 1
             self.trigger(Events.loginSuccess, response)
             return response
         except Exception as e:
@@ -220,7 +232,8 @@ class Platform(Observable):
 
     def refresh(self):
         """
-            Refreshes the authentication tokens.
+            Refreshes the authentication tokens. A new login during the refresh
+            supersedes the pending response and the refresh raises an error.
 
             Returns:
                 Response: The response object containing refreshed authentication data if successful.
@@ -235,15 +248,22 @@ class Platform(Observable):
                 - Triggers the refreshSuccess or refreshError event based on the outcome of the refresh attempt.
         """
         try:
-            if not self._auth.refresh_token_valid():
-                raise Exception('Refresh token has expired')
+            with self._auth_lock:
+                if not self._auth.refresh_token_valid():
+                    raise Exception('Refresh token has expired')
+                refresh_token = self._auth.refresh_token()
+                login_generation = self._login_generation
             response = self._request_token(TOKEN_ENDPOINT, body={
                 'grant_type': 'refresh_token',
-                'refresh_token': self._auth.refresh_token(),
+                'refresh_token': refresh_token,
                 'access_token_ttl': ACCESS_TOKEN_TTL,
                 'refresh_token_ttl': REFRESH_TOKEN_TTL
             })
-            self._auth.set_data(response.json_dict())
+            auth_data = response.json_dict()
+            with self._auth_lock:
+                if login_generation != self._login_generation:
+                    raise RuntimeError('Authentication changed during token refresh')
+                self._auth.set_data(auth_data)
             self.trigger(Events.refreshSuccess, response)
             return response
         except Exception as e:

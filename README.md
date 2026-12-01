@@ -23,6 +23,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - Upgraded to `observable` 1.x while preserving SDK callback registration and dispatch behavior.
 - Removed the unused `presence_subscription_mock()` and `subscription_mock()` methods from `ringcentral.test.TestCase`.
 - Apps configured for the OAuth client credentials grant can call `login()` without arguments.
+- A successful login replaces the prior authentication data. A failed request or malformed response leaves the current session intact.
 - This release carries forward the 0.9.3 certificate bundle fix by requiring `certifi>=2026.10.19`.
 - Installation requires Requests 2.33.0 or later and urllib3 2.8.0 or later within their 2.x series to pick up security fixes in existing environments.
 - Development defaults to Python 3.15. Development and release checks use a locked uv environment.
@@ -56,6 +57,11 @@ platform.login(jwt='JWT_TOKEN')
 res = platform.get('/account/~/extension/~')
 print('User loaded ' + res.json().name)
 ```
+
+Each successful login starts with fresh authentication data. If the new response
+omits a refresh token, the previous token is cleared. If the login request fails or its response is
+malformed, the prior session stays active. A refresh still in progress for a replaced login cannot
+change the current session.
 
 ### Client credentials
 
