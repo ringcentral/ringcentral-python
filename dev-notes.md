@@ -184,7 +184,7 @@ After the integrated checks pass, use a clean checkout of the tested commit on
 `master`. Confirm that the README and release notes describe the changes in that
 commit. Use uv 0.13.10 and CPython 3.15, as in the tag workflow. Set the intended
 version below, run the release tests, build both artifacts into a fresh directory,
-and check both artifacts with strict Twine validation and metadata inspection.
+and check both artifacts with strict Twine validation and the shared verifier.
 
 ```sh
 release_version=1.0.0
@@ -195,39 +195,19 @@ uv run --locked coverage run -m unittest discover . --pattern '*test.py' &&
 uv run --locked coverage report &&
 uv build --no-sources --out-dir "$release_dist" &&
 uv run --locked twine check --strict "$release_dist"/* &&
-uv run --locked python -E - "$release_version" "$release_dist" <<'PY'
-import sys
-from email.parser import BytesParser
-from pathlib import Path
-from tarfile import open as open_tar
-from zipfile import ZipFile
-
-from packaging.requirements import Requirement
-
-version, directory = sys.argv[1:]
-dist = Path(directory)
-stem = f"ringcentral-{version}"
-wheel_path, = dist.glob(f"{stem}-*.whl")
-sdist_path = dist / f"{stem}.tar.gz"
-required_http_dependencies = {
-    Requirement("certifi>=2026.10.19"),
-    Requirement("requests>=2.33.0,<3"),
-    Requirement("urllib3>=2.8.0,<3"),
-}
-
-with ZipFile(wheel_path) as wheel, open_tar(sdist_path, "r:gz") as sdist:
-    wheel_metadata = wheel.read(f"{stem}.dist-info/METADATA")
-    with sdist.extractfile(f"{stem}/PKG-INFO") as source_metadata:
-        for path, contents in ((wheel_path, wheel_metadata), (sdist_path, source_metadata.read())):
-            metadata = BytesParser().parsebytes(contents)
-            assert metadata["Name"] == "ringcentral", path
-            assert metadata["Version"] == version, (path, metadata["Version"])
-            assert metadata["Requires-Python"] == ">=3.11", path
-            dependencies = set(map(Requirement, metadata.get_all("Requires-Dist", [])))
-            assert required_http_dependencies <= dependencies, (path, dependencies)
-            print(f"Verified {path.name} ({metadata['Version']})")
-PY
+uv run --locked python -E scripts/verify_dist.py "$release_dist" --version "$release_version"
 ```
+
+Hosted CI and the rehearsal both verify the project name, version, Python
+requirement, all declared dependencies and required HTTP dependency constraints,
+classifiers, and project URLs. They also check that both archives contain the
+same SDK files, including the test helpers and tests, and exclude demos. CI
+uses the version in `pyproject.toml`. The rehearsal checks the intended version
+against `pyproject.toml`, both archives' metadata, and both filenames.
+
+The verifier requires exactly one RingCentral wheel and one RingCentral source
+archive. If it reports missing or duplicate artifacts, build again in a fresh
+directory and rerun the checks there.
 
 ### Publish and verify
 
