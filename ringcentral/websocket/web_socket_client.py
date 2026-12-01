@@ -33,7 +33,7 @@ class WebSocketClient(Observable):
         self._owned_socket = None
         self._recovery_token = None
         self._setup_attempt = None
-        self._session_generation = 0
+        self._subscription_generation = 0
         self._ready_since = None
         self._readiness_waiters = {}
         self._subscription = None
@@ -239,8 +239,9 @@ class WebSocketClient(Observable):
         if isinstance(token, str) and token:
             self._recovery_token = token
 
-        if not recovered:
-            self._session_generation += 1
+        # A subscription creation can already be waiting for the first connection.
+        if not recovered and self._connection_info is not None:
+            self._subscription_generation += 1
 
         subscription = self._subscription
         if subscription is not None:
@@ -327,6 +328,7 @@ class WebSocketClient(Observable):
         when the connection has already closed. Socket close failures emit
         closeConnectionError and raise the original exception.
         """
+        self._subscription_generation += 1
         setup = self._setup_attempt
         self._setup_attempt = None
         if setup is not None:
@@ -434,9 +436,19 @@ class WebSocketClient(Observable):
         if subscription is None or subscription is not self._subscription:
             raise ValueError("Use this WebSocket client's managed subscription from subscriptionCreated")
 
+    def _ensure_subscription_generation(self, generation):
+        if self._subscription_generation != generation:
+            raise RuntimeError("WebSocket session changed or closed before the subscription request could be sent")
+
     async def _send_subscription_message(self, subscription, request, before_send):
         self._require_managed_subscription(subscription)
-        await self._send_message(request, before_send=before_send)
+        generation = self._subscription_generation
+
+        def begin_write():
+            self._ensure_subscription_generation(generation)
+            before_send()
+
+        await self._send_message(request, before_send=begin_write)
 
     async def create_subscription(self, events):
         """
@@ -458,16 +470,15 @@ class WebSocketClient(Observable):
                 - Rejects a call while a subscription creation is already in progress with "WebSocket subscription creation is already in progress; wait for subscriptionCreated or createSubscriptionError before retrying".
                 - Rejects a call after a subscription has been created with "A WebSocket subscription already exists; use update_subscription() to change its events or remove_subscription() before creating another".
                 - Rejections are delivered through the createSubscriptionError event and raised to the caller.
-                - Waits for connection readiness before checking subscription state and registering a request. A readiness timeout triggers connectionNotReady without submitting a request. A session change invalidates a waiting request.
+                - Waits for connection readiness before checking subscription state and registering a request. A readiness timeout triggers connectionNotReady without submitting a request. Explicit close or a session change invalidates a waiting request.
         """
         try:
             if not events or len(events) == 0:
                 raise Exception("Events are undefined")
 
-            generation = self._session_generation
+            generation = self._subscription_generation
             await self._wait_until_ready()
-            if generation and self._session_generation != generation:
-                raise RuntimeError("WebSocket session changed before the subscription request could be sent")
+            self._ensure_subscription_generation(generation)
             if self._subscription is None:
                 self._subscription = WebSocketSubscription(self)
             await self._subscription.subscribe(events)

@@ -646,6 +646,73 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(json.loads(socket.sent[-1]), message)
 
+    async def test_close_invalidates_creation_queued_before_the_first_session(self):
+        original, replacement = FakeWebSocket(), FakeWebSocket()
+        dial = mock.AsyncMock(side_effect=[original, replacement])
+        errors = RecordingHandler()
+        self.client.on(WebSocketEvents.createSubscriptionError, errors)
+
+        with mock.patch("websockets.connect", dial):
+            setup = asyncio.create_task(self.client.open_connection("wss://example.test", "token"))
+            await self.wait_until(lambda: dial.await_count == 1)
+            creation = asyncio.create_task(self.client.create_subscription(EVENT_FILTERS))
+            await asyncio.sleep(0)
+
+            await self.client.close_connection()
+            with self.assertRaises(ConnectionResetError):
+                await setup
+            await self.start_connection(
+                self.client.open_connection("wss://example.test", "new-token"),
+                replacement,
+                connection_details_frame(),
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "session changed") as error:
+                await creation
+            self.assertEqual(errors.calls, [(error.exception,)])
+            self.assertEqual(original.sent, [])
+            self.assertEqual(replacement.sent, [])
+            await self.confirm_subscription(replacement)
+
+    async def test_close_invalidates_update_queued_before_successful_recovery(self):
+        original, abandoned, recovered = (FakeWebSocket() for _ in range(3))
+        sockets = iter((original, abandoned, recovered))
+        recovery_dialed = asyncio.Event()
+
+        async def dial(uri):
+            socket = next(sockets)
+            if socket is abandoned:
+                recovery_dialed.set()
+            return socket
+
+        with mock.patch("websockets.connect", dial):
+            await self.start_connection(
+                self.client.open_connection("wss://example.test", "token"),
+                original,
+                connection_details_frame("saved"),
+            )
+            subscription = await self.confirm_subscription(original)
+            confirmed = subscription.get_subscription_info()
+            await self.client.close_connection()
+
+            recovery = asyncio.create_task(self.client.recover_connection())
+            await asyncio.wait_for(recovery_dialed.wait(), 2)
+            update = asyncio.create_task(self.client.update_subscription(subscription, OTHER_FILTERS))
+            await asyncio.sleep(0)
+            await self.client.close_connection()
+            with self.assertRaises(ConnectionResetError):
+                await recovery
+
+            await self.start_connection(
+                self.client.recover_connection(), recovered, connection_details_frame("renewed", "Successful")
+            )
+            with self.assertRaisesRegex(RuntimeError, "session changed"):
+                await update
+            self.assertEqual(len(original.sent), 1)
+            self.assertEqual(abandoned.sent, [])
+            self.assertEqual(recovered.sent, [])
+            self.assertEqual(subscription.get_subscription_info(), confirmed)
+
     async def test_client_rejects_foreign_and_separately_constructed_subscriptions(self):
         first_client = self.sdk.create_web_socket_client()
         second_client = self.sdk.create_web_socket_client()
