@@ -112,6 +112,29 @@ class VerifyDistTest(unittest.TestCase):
                 self.assertIn(f"Verified {self.wheel.name} (1.2.3)", result.stdout)
                 self.assertIn(f"Verified {self.source.name} (1.2.3)", result.stdout)
 
+    def test_verifies_utf8_project_urls_in_both_archives(self):
+        ascii_url = "https://example.com/docs"
+        utf8_url = "https://example.com/café"
+        (self.project_dir / "pyproject.toml").write_text(
+            PROJECT.replace(ascii_url, utf8_url), encoding="utf-8",
+        )
+        metadata = METADATA.replace(ascii_url.encode("utf-8"), utf8_url.encode("utf-8"))
+        self.write_distributions(wheel_metadata=metadata, source_metadata=metadata)
+        result = self.run_verifier()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_identifies_an_archive_with_invalid_utf8_metadata(self):
+        invalid_metadata = METADATA + b"Invalid UTF-8: \xff\n"
+        for path, wheel_metadata, source_metadata in (
+            (self.wheel, invalid_metadata, METADATA),
+            (self.source, METADATA, invalid_metadata),
+        ):
+            with self.subTest(path=path):
+                self.write_distributions(wheel_metadata, source_metadata)
+                result = self.run_verifier()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{path.name}: invalid distribution metadata", result.stderr)
+
     def test_rejects_artifact_filenames_with_the_wrong_version(self):
         self.write_distributions()
         wrong_wheel = self.dist / "ringcentral-1.2.4-py3-none-any.whl"

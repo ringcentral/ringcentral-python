@@ -5,7 +5,7 @@ import tarfile
 import tomllib
 import zipfile
 import zlib
-from email.parser import BytesParser
+from email.parser import Parser
 from pathlib import Path
 
 from packaging.requirements import Requirement
@@ -67,15 +67,15 @@ def read_source(path, stem):
 
 
 def verify_metadata(path, contents, version, dependencies, urls):
-    metadata = BytesParser().parsebytes(contents)
-    for field, expected in (("Name", "ringcentral"), ("Version", version), ("Requires-Python", ">=3.11")):
-        actual = metadata[field]
-        require(actual == expected, f"{path.name}: {field} should be {expected!r}, found {actual!r}")
     try:
+        metadata = Parser().parsestr(contents.decode("utf-8"))
         archive_dependencies = set(map(Requirement, metadata.get_all("Requires-Dist", [])))
         archive_urls = dict(url.split(", ", 1) for url in metadata.get_all("Project-URL", []))
     except ValueError as error:
         raise ValueError(f"{path.name}: invalid distribution metadata: {error}") from error
+    for field, expected in (("Name", "ringcentral"), ("Version", version), ("Requires-Python", ">=3.11")):
+        actual = metadata[field]
+        require(actual == expected, f"{path.name}: {field} should be {expected!r}, found {actual!r}")
     require(archive_dependencies == dependencies, f"{path.name}: Requires-Dist differs from pyproject.toml")
     require(metadata.get_all("Classifier", []) == EXPECTED_CLASSIFIERS, f"{path.name}: unexpected classifiers")
     require(archive_urls == urls, f"{path.name}: Project-URL differs from pyproject.toml")
