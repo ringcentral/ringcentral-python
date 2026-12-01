@@ -59,10 +59,11 @@ def read_source(path, stem):
             names = {member.name for member in members}
             files = {member.name for member in members if member.isfile()}
             metadata_name = f"{stem}/PKG-INFO"
-            require(metadata_name in files, f"{path.name}: missing {metadata_name}")
-            with source.extractfile(metadata_name) as metadata:
+            metadata_member = source.getmember(metadata_name)
+            require(metadata_member.isfile(), f"{path.name}: {metadata_name} is not a regular file")
+            with source.extractfile(metadata_member) as metadata:
                 return names, files, metadata.read()
-    except (OSError, EOFError, tarfile.TarError, zlib.error) as error:
+    except (OSError, KeyError, EOFError, tarfile.TarError, zlib.error) as error:
         raise ValueError(f"{path.name}: could not read source archive: {error}") from error
 
 

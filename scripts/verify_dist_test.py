@@ -1,3 +1,4 @@
+import gzip
 import io
 import subprocess
 import sys
@@ -168,6 +169,18 @@ class VerifyDistTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"{self.source.name}: unexpected source archive contents", result.stderr)
         self.assertIn("missing: ['ringcentral-1.2.3/ringcentral/sdk_test.py']", result.stderr)
+
+    def test_identifies_a_source_archive_with_non_file_metadata(self):
+        self.write_distributions()
+        archive_bytes = io.BytesIO(gzip.decompress(self.source.read_bytes()))
+        with tarfile.open(fileobj=archive_bytes, mode="a") as source:
+            directory = tarfile.TarInfo("ringcentral-1.2.3/PKG-INFO")
+            directory.type = tarfile.DIRTYPE
+            source.addfile(directory)
+        self.source.write_bytes(gzip.compress(archive_bytes.getvalue()))
+        result = self.run_verifier()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{self.source.name}: ringcentral-1.2.3/PKG-INFO is not a regular file", result.stderr)
 
     def test_identifies_an_unreadable_archive(self):
         for path in (self.wheel, self.source):
