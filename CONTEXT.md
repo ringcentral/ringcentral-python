@@ -12,6 +12,10 @@ An SDK object that manages one WebSocket connection at a time. An application ca
 
 A single socket between the application and RingCentral’s WebSocket server.
 
+### Raw WebSocket message
+
+A WebSocket message in the form received from the server. Applications can observe it through the `receiveMessage` event.
+
 ### WebSocket session
 
 The state RingCentral maintains for a connection, including its subscription state. A successful session recovery carries that state over to a new connection.
