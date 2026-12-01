@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import io
 import json
 import threading
 import unittest
@@ -1019,6 +1020,40 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(notifications.calls), 1)
 
         await self.stop_receive_loop(connection_task)
+
+    async def test_subscription_send_failures_raise_and_emit_without_printing(self):
+        cases = (
+            ("create_subscription", WebSocketEvents.createSubscriptionError),
+            ("update_subscription", WebSocketEvents.updateSubscriptionError),
+            ("remove_subscription", WebSocketEvents.removeSubscriptionError),
+        )
+        for method, event in cases:
+            with self.subTest(method=method):
+                self.client = WebSocketClient(FakePlatform())
+                socket = FakeWebSocket()
+                with mock.patch("websockets.connect", mock.AsyncMock(return_value=socket)):
+                    await self.start_connection(
+                        self.client.create_new_connection(), socket, connection_details_frame()
+                    )
+                if method == "create_subscription":
+                    args = (EVENT_FILTERS,)
+                else:
+                    args = (await self.confirm_subscription(socket),)
+
+                errors = RecordingHandler()
+                self.client.on(event, errors)
+                failure = RuntimeError("subscription send failed")
+                stdout = io.StringIO()
+                with (
+                    mock.patch.object(socket, "send", side_effect=failure),
+                    contextlib.redirect_stdout(stdout),
+                    self.assertRaises(RuntimeError) as raised,
+                ):
+                    await getattr(self.client, method)(*args)
+
+                self.assertIs(raised.exception, failure)
+                self.assertEqual(errors.calls, [(failure,)])
+                self.assertEqual(stdout.getvalue(), "")
 
     async def test_ambiguous_send_error_propagates_then_reconciles_without_replaying(self):
         failure = RuntimeError("send failure after write")

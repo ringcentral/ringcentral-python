@@ -529,7 +529,3 @@ class WebSocketClient(Observable):
         except Exception as e:
             self.trigger(WebSocketEvents.removeSubscriptionError, e)
             raise
-
-
-if __name__ == "__main__":
-    pass

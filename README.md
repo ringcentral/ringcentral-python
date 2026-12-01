@@ -22,6 +22,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - WebSocket setup waits up to 10 seconds for the initial `ConnectionDetails` frame and closes the newly opened socket if setup times out, fails, or is cancelled.
 - Initial WebSocket connections and recovery fetch their tokens off the event loop. SDK callbacks, including OAuth refresh callbacks, still run on that loop.
 - WebSocket recovery uses the saved connection token, keeps confirmed subscriptions when RingCentral restores the session, and reports interrupted requests with unknown outcomes through their subscription error events.
+- WebSocket subscription failures remain available through exceptions and error events, leaving any stdout output to the application.
 - WebSocket sends and subscription creation wait up to 10 seconds per call for a ready connection. On expiry, the SDK emits `connectionNotReady` and raises `TimeoutError` before sending. See [Subscribing for server events](#subscribing-for-server-events) for retry behavior.
 - The SDK supports `websockets` versions 15 through 17. See [Subscribing for server events](#subscribing-for-server-events) if you use the underlying connection directly.
 - Upgraded to `observable` 1.x while preserving SDK callback registration and dispatch behavior.

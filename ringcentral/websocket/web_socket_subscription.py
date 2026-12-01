@@ -165,25 +165,20 @@ class WebSocketSubscription(Observable):
         if not self._event_filters or len(self._event_filters) == 0:
             raise Exception("Events are undefined")
 
-        try:
-            operation = _PendingOperation("creation")
-            requestBodyJson = [
-                {
-                    "type": "ClientRequest",
-                    "messageId": operation.message_id,
-                    "method": "POST",
-                    "path": "/restapi/v1.0/subscription/",
-                },
-                {
-                    "eventFilters": self._event_filters,
-                    "deliveryMode": {"transportType": "WebSocket"},
-                },
-            ]
-            await self._send_operation(operation, requestBodyJson)
-
-        except Exception as e:
-            print(e)
-            raise
+        operation = _PendingOperation("creation")
+        requestBodyJson = [
+            {
+                "type": "ClientRequest",
+                "messageId": operation.message_id,
+                "method": "POST",
+                "path": "/restapi/v1.0/subscription/",
+            },
+            {
+                "eventFilters": self._event_filters,
+                "deliveryMode": {"transportType": "WebSocket"},
+            },
+        ]
+        await self._send_operation(operation, requestBodyJson)
 
     async def update(self, events=None):
         if self._operation_pending():
@@ -193,26 +188,21 @@ class WebSocketSubscription(Observable):
         if not proposed_filters or len(proposed_filters) == 0:
             raise Exception("Events are undefined")
 
-        try:
-            subscriptionId = self._subscription[1]["id"]
-            operation = _PendingOperation("update", filters=proposed_filters)
-            requestBodyJson = [
-                {
-                    "type": "ClientRequest",
-                    "messageId": operation.message_id,
-                    "method": "PUT",
-                    "path": f"/restapi/v1.0/subscription/{subscriptionId}",
-                },
-                {
-                    "eventFilters": proposed_filters,
-                    "deliveryMode": {"transportType": "WebSocket"},
-                },
-            ]
-            await self._send_operation(operation, requestBodyJson)
-
-        except Exception as e:
-            print(e)
-            raise
+        subscriptionId = self._subscription[1]["id"]
+        operation = _PendingOperation("update", filters=proposed_filters)
+        requestBodyJson = [
+            {
+                "type": "ClientRequest",
+                "messageId": operation.message_id,
+                "method": "PUT",
+                "path": f"/restapi/v1.0/subscription/{subscriptionId}",
+            },
+            {
+                "eventFilters": proposed_filters,
+                "deliveryMode": {"transportType": "WebSocket"},
+            },
+        ]
+        await self._send_operation(operation, requestBodyJson)
 
     async def remove(self):
         if self._operation_pending():
@@ -222,22 +212,17 @@ class WebSocketSubscription(Observable):
         if not subscriptionId:
             raise Exception("Missing subscriptionId")
 
-        try:
-            operation = _PendingOperation("removal")
-            requestBodyJson = [
-                {
-                    "type": "ClientRequest",
-                    "messageId": operation.message_id,
-                    "method": "DELETE",
-                    "path": f"/restapi/v1.0/subscription/{subscriptionId}",
-                }
-            ]
+        operation = _PendingOperation("removal")
+        requestBodyJson = [
+            {
+                "type": "ClientRequest",
+                "messageId": operation.message_id,
+                "method": "DELETE",
+                "path": f"/restapi/v1.0/subscription/{subscriptionId}",
+            }
+        ]
 
-            await self._send_operation(operation, requestBodyJson)
-
-        except Exception as e:
-            print(e)
-            raise
+        await self._send_operation(operation, requestBodyJson)
 
     def set_subscription(self, data):
         self._subscription = data
@@ -254,7 +239,3 @@ class WebSocketSubscription(Observable):
     def destroy(self):
         self.reset()
         self.off()
-
-
-if __name__ == "__main__":
-    pass
