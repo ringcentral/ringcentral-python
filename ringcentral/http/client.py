@@ -16,7 +16,10 @@ DEFAULT_READ_TIMEOUT = 30
 
 class Client:
     def __init__(self, *, connect_timeout=DEFAULT_CONNECT_TIMEOUT, read_timeout=DEFAULT_READ_TIMEOUT):
-        self._timeout = (connect_timeout, read_timeout)
+        self._timeout = (
+            DEFAULT_CONNECT_TIMEOUT if connect_timeout is None else connect_timeout,
+            DEFAULT_READ_TIMEOUT if read_timeout is None else read_timeout,
+        )
 
     def send(self, request):
         """
@@ -29,7 +32,7 @@ class Client:
                 obj: The HTTP response object.
 
             Raises:
-                ApiException: If the request times out or request or response handling fails.
+                ApiException: On a timeout or other request handling failure.
         """
         response = None
 

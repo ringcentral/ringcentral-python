@@ -52,6 +52,7 @@ class WebSocketClient(Observable):
                 dict: WebSocket token containing URI and access token.
 
             Raises:
+                ApiException: If the HTTP token request fails or times out.
                 Exception: If any error occurs during the process.
 
             Note:

@@ -23,6 +23,8 @@ class TestSDK(TestCase):
         for options, expected in (
             ({}, (5, 30)),
             ({'connect_timeout': 2.5, 'read_timeout': 10}, (2.5, 10)),
+            ({'connect_timeout': None, 'read_timeout': 10}, (5, 10)),
+            ({'connect_timeout': 2.5, 'read_timeout': None}, (2.5, 30)),
         ):
             with self.subTest(options=options):
                 mock.reset_mock()

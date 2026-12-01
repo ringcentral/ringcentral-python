@@ -14,6 +14,7 @@ class SDK:
         Set connect_timeout to the connection timeout in seconds (default 5)
         and read_timeout to the maximum wait for more response data in seconds
         (default 30). These settings apply to ordinary API and token requests.
+        Omit either value or pass None to use its default.
         """
         self._client = Client(connect_timeout=connect_timeout, read_timeout=read_timeout)
         self._platform = Platform(self._client, key, secret, server, name, version, redirect_uri, known_prefixes)

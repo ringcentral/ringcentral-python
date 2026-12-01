@@ -164,6 +164,7 @@ class Platform(Observable):
                 Response: The response object containing authentication data if successful.
 
             Raises:
+                ApiException: If the token request fails or times out.
                 Exception: If the login attempt fails or invalid parameters are provided.
 
             Note:
@@ -239,6 +240,7 @@ class Platform(Observable):
                 Response: The response object containing refreshed authentication data if successful.
 
             Raises:
+                ApiException: If the refresh request fails or times out.
                 Exception: If the refresh token has expired or if any error occurs during the refresh process.
 
             Note:
@@ -278,6 +280,7 @@ class Platform(Observable):
                 Response: The response object containing logout confirmation if successful.
 
             Raises:
+                ApiException: If the revoke request fails or times out.
                 Exception: If any error occurs during the logout process.
 
             Note:
@@ -321,6 +324,7 @@ class Platform(Observable):
         return request
 
     def send_request(self, request, skip_auth_check=False):
+        """Send an API request and raise ApiException on an HTTP failure or timeout."""
         return self._client.send(self.inflate_request(request, skip_auth_check=skip_auth_check))
 
     def get(self, url, query_params=None, headers=None, skip_auth_check=False):
