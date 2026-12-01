@@ -193,6 +193,146 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         with contextlib.suppress(asyncio.CancelledError):
             await connection_task
 
+    @contextlib.contextmanager
+    def control_loop_time(self):
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        debug = loop.get_debug()
+        loop.set_debug(False)
+        try:
+            with mock.patch.object(loop, "time", side_effect=lambda: now):
+                yield advance
+        finally:
+            loop.set_debug(debug)
+
+    async def test_concurrent_sends_have_independent_readiness_deadlines(self):
+        not_ready = RecordingHandler()
+        send_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.connectionNotReady, not_ready)
+        self.client.on(WebSocketEvents.sendMessageError, send_errors)
+        with self.control_loop_time() as advance:
+            first = asyncio.create_task(self.client.send_message({"id": "first"}))
+            await asyncio.sleep(0)
+            advance(4)
+            second = asyncio.create_task(self.client.send_message({"id": "second"}))
+            await asyncio.sleep(0)
+
+            advance(6)
+            await self.wait_until(first.done)
+            with self.assertRaises(TimeoutError) as error:
+                await first
+            self.assertFalse(second.done())
+
+            fake_socket, connection_task = await self.start_receive_loop()
+            advance(3.99)
+            fake_socket.push(connection_details_frame())
+            await self.wait_until(second.done)
+            await second
+
+        await self.stop_receive_loop(connection_task)
+        self.assertEqual([json.loads(frame) for frame in fake_socket.sent], [{"id": "second"}])
+        self.assertEqual(not_ready.calls, [()])
+        self.assertEqual(send_errors.calls, [(error.exception,)])
+
+    async def test_send_on_ready_connection_attempts_transport_once(self):
+        fake_socket = FakeWebSocket()
+        connection_task = await self.start_receive_loop_with(fake_socket)
+
+        await self.client.send_message({"type": "Heartbeat"})
+
+        await self.stop_receive_loop(connection_task)
+        self.assertEqual([json.loads(frame) for frame in fake_socket.sent], [{"type": "Heartbeat"}])
+
+    def test_readiness_deadlines_survive_sequential_event_loops(self):
+        async def expect_timeout():
+            with self.control_loop_time() as advance:
+                send = asyncio.create_task(self.client.send_message({"type": "Heartbeat"}))
+                await asyncio.sleep(0)
+                advance(10)
+                await self.wait_until(send.done)
+                with self.assertRaises(TimeoutError):
+                    await send
+
+        asyncio.run(expect_timeout())
+        asyncio.run(expect_timeout())
+
+    async def test_ready_before_deadline_even_if_connection_callback_delays_sender(self):
+        with self.control_loop_time() as advance:
+            self.client.on(WebSocketEvents.connectionCreated, lambda _: advance(0.02))
+            send = asyncio.create_task(self.client.send_message({"type": "Heartbeat"}))
+            await asyncio.sleep(0)
+            advance(9.99)
+            fake_socket, connection_task = await self.start_receive_loop()
+            fake_socket.push(connection_details_frame())
+            await self.wait_until(send.done)
+            await send
+
+        await self.stop_receive_loop(connection_task)
+        self.assertEqual([json.loads(frame) for frame in fake_socket.sent], [{"type": "Heartbeat"}])
+
+    async def test_send_error_propagates_without_retry(self):
+        failure = RuntimeError("transport error")
+        fake_socket = FakeWebSocket()
+        fake_socket.send = mock.AsyncMock(side_effect=failure)
+        send_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.sendMessageError, send_errors)
+        connection_task = await self.start_receive_loop_with(fake_socket)
+
+        with self.assertRaises(RuntimeError) as error:
+            await self.client.send_message({"type": "Heartbeat"})
+
+        await self.stop_receive_loop(connection_task)
+        self.assertIs(error.exception, failure)
+        self.assertEqual(send_errors.calls, [(failure,)])
+        fake_socket.send.assert_awaited_once()
+
+    async def test_subscription_creation_timeout_does_not_send_after_readiness(self):
+        not_ready = RecordingHandler()
+        creation_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.connectionNotReady, not_ready)
+        self.client.on(WebSocketEvents.createSubscriptionError, creation_errors)
+
+        with self.control_loop_time() as advance:
+            creation = asyncio.create_task(self.client.create_subscription(events=EVENT_FILTERS))
+            await asyncio.sleep(0)
+            advance(10)
+            await self.wait_until(creation.done)
+            with self.assertRaises(TimeoutError) as error:
+                await creation
+
+        fake_socket = FakeWebSocket()
+        connection_task = await self.start_receive_loop_with(fake_socket)
+        await self.stop_receive_loop(connection_task)
+        self.assertEqual(fake_socket.sent, [])
+        self.assertEqual(not_ready.calls, [()])
+        self.assertEqual(creation_errors.calls, [(error.exception,)])
+
+    async def test_queued_creations_recheck_pending_state_when_connection_becomes_ready(self):
+        creation_errors = RecordingHandler()
+        self.client.on(WebSocketEvents.createSubscriptionError, creation_errors)
+        first = asyncio.create_task(self.client.create_subscription(events=EVENT_FILTERS))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(self.client.create_subscription(events=OTHER_FILTERS))
+        await asyncio.sleep(0)
+
+        fake_socket = GatedSendWebSocket()
+        connection_task = await self.start_receive_loop_with(fake_socket)
+        await self.wait_until(lambda: fake_socket.send_started.is_set() and second.done())
+        with self.assertRaisesRegex(Exception, "creation is already in progress") as error:
+            await second
+
+        fake_socket.send_gate.set()
+        await first
+        await self.stop_receive_loop(connection_task)
+        self.assertEqual(len(fake_socket.sent), 1)
+        self.assertEqual(json.loads(fake_socket.sent[0])[1]["eventFilters"], EVENT_FILTERS)
+        self.assertEqual(creation_errors.calls, [(error.exception,)])
+
     async def test_failing_handler_does_not_stop_delivery_to_remaining_handlers(self):
         failing = RecordingHandler(error=RuntimeError("handler failure"))
         healthy = RecordingHandler()

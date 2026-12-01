@@ -13,15 +13,18 @@ from contextlib import suppress
 _CONNECTION_DETAILS_TIMEOUT = 10
 
 
+_READINESS_TIMEOUT = 10
+
+
 class WebSocketClient(Observable):
     def __init__(self, platform):
         Observable.__init__(self)
         self._platform = platform
         self._web_socket = None
         self._done = False
-        self._is_ready = False
+        self._ready_since = None
+        self._readiness_waiters = {}
         self._heartbeat_task = None
-        self._send_attempt_counter = 0
         self._subscription = None
 
     async def create_new_connection(self):
@@ -265,35 +268,61 @@ class WebSocketClient(Observable):
         ws_uri, ws_access_token = self._get_connection_parameters(WebSocketEvents.recoverConnectionError)
         return await self._open_connection(ws_uri, ws_access_token, WebSocketEvents.recoverConnectionError)
 
+    @property
+    def _is_ready(self):
+        return self._ready_since is not None
+
+    @_is_ready.setter
+    def _is_ready(self, ready):
+        if ready:
+            self._ready_since = asyncio.get_running_loop().time()
+            for waiter in self._readiness_waiters:
+                if not waiter.done():
+                    waiter.set_result(None)
+        else:
+            self._ready_since = None
+
+    async def _wait_until_ready(self):
+        if self._is_ready:
+            return
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _READINESS_TIMEOUT
+        try:
+            async with asyncio.timeout_at(deadline):
+                while not self._is_ready:
+                    # A waiter belongs to its caller's loop rather than the client.
+                    waiter = loop.create_future()
+                    self._readiness_waiters[waiter] = None
+                    try:
+                        await waiter
+                    finally:
+                        self._readiness_waiters.pop(waiter)
+                if self._ready_since >= deadline:
+                    raise TimeoutError()
+        except TimeoutError:
+            self.trigger(WebSocketEvents.connectionNotReady)
+            raise TimeoutError(
+                f"WebSocket connection did not become ready within {_READINESS_TIMEOUT} seconds"
+            ) from None
+
     async def send_message(self, message):
-        """
-            Sends a message over the WebSocket connection.
+        """Send a message once the WebSocket connection is ready.
 
-            Args:
-                message (Any): The message to be sent.
+        Args:
+            message (Any): The message to be sent.
 
-            Raises:
-                Exception: If any error occurs during the process or if the connection is not ready after multiple attempts.
+        Raises:
+            TimeoutError: If this call waits 10 seconds without a ready connection.
+            Exception: If encoding or sending the message fails.
 
-            Note:
-                - Checks if the WebSocket connection is ready (`_is_ready` flag).
-                - If the connection is ready, resets the send attempt counter and sends the message.
-                - If the connection is not ready, retries after a delay and increments the send attempt counter.
-                - If the send attempt counter exceeds a threshold, triggers the connectionNotReady event and raises an exception.
+        A readiness timeout triggers connectionNotReady before any send attempt.
+        Once ready, the client attempts to send once and propagates any error
+        through sendMessageError so the caller can decide whether to retry.
         """
         try:
-            if self._is_ready:
-                self._send_attempt_counter = 0
-                requestBodyJson = json.dumps(message)
-                await self.get_connection().send(requestBodyJson)
-            else:
-                await asyncio.sleep(1)
-                await self.send_message(message)
-                self._send_attempt_counter += 1
-                if(self._send_attempt_counter > 10):
-                    self.trigger(WebSocketEvents.connectionNotReady)
-                    self._send_attempt_counter = 0
-                    raise
+            await self._wait_until_ready()
+            await self.get_connection().send(json.dumps(message))
         except Exception as e:
             self.trigger(WebSocketEvents.sendMessageError, e)
             raise
@@ -306,6 +335,7 @@ class WebSocketClient(Observable):
                 events (list): A required, non-empty list of events to subscribe to.
 
             Raises:
+                TimeoutError: If this call waits 10 seconds without a ready connection.
                 Exception: If any error occurs during the process, if events are omitted, None, or empty, if a subscription creation is already in progress, or if a subscription already exists.
 
             Note:
@@ -314,14 +344,13 @@ class WebSocketClient(Observable):
                 - Rejects a call while a subscription creation is already in progress with "WebSocket subscription creation is already in progress; wait for subscriptionCreated or createSubscriptionError before retrying".
                 - Rejects a call after a subscription has been created with "A WebSocket subscription already exists; use update_subscription() to change its events or remove_subscription() before creating another".
                 - Rejections are delivered through the createSubscriptionError event and raised to the caller.
-                - If the WebSocket connection is ready (`_is_ready` flag), resets the send attempt counter and registers the retained subscription with the specified events.
-                - If the connection is not ready, retries after a delay and increments the send attempt counter.
-                - If the send attempt counter exceeds a threshold, triggers the connectionNotReady event and raises an exception.
+                - Waits for connection readiness before checking subscription state and registering a request. A readiness timeout triggers connectionNotReady without submitting a request.
         """
         try:
             if not events or len(events) == 0:
                 raise Exception("Events are undefined")
 
+            await self._wait_until_ready()
             if self._subscription is None:
                 self._subscription = WebSocketSubscription(self)
             subscription = self._subscription
@@ -331,17 +360,7 @@ class WebSocketClient(Observable):
             if subscription.get_subscription_info() is not None:
                 raise Exception("A WebSocket subscription already exists; use update_subscription() to change its events or remove_subscription() before creating another")
 
-            if self._is_ready:
-                self._send_attempt_counter = 0
-                await subscription.register(events)
-            else:
-                await asyncio.sleep(1)
-                await self.create_subscription(events)
-                self._send_attempt_counter += 1
-                if(self._send_attempt_counter > 10):
-                    self.trigger(WebSocketEvents.connectionNotReady)
-                    self._send_attempt_counter = 0
-                    raise
+            await subscription.register(events)
 
         except Exception as e:
             self.trigger(WebSocketEvents.createSubscriptionError, e)
