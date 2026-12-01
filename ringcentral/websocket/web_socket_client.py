@@ -33,6 +33,7 @@ class WebSocketClient(Observable):
         self._owned_socket = None
         self._recovery_token = None
         self._setup_attempt = None
+        self._has_accepted_session = False
         self._subscription_generation = 0
         self._ready_since = None
         self._readiness_waiters = {}
@@ -240,8 +241,9 @@ class WebSocketClient(Observable):
             self._recovery_token = token
 
         # A subscription creation can already be waiting for the first connection.
-        if not recovered and self._connection_info is not None:
+        if not recovered and self._has_accepted_session:
             self._subscription_generation += 1
+        self._has_accepted_session = True
 
         subscription = self._subscription
         if subscription is not None:

@@ -713,6 +713,48 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(recovered.sent, [])
             self.assertEqual(subscription.get_subscription_info(), confirmed)
 
+    async def test_fresh_session_invalidates_creation_queued_after_recovery_observer_failure(self):
+        original, failed, fresh = (FakeWebSocket() for _ in range(3))
+        observer_error = RuntimeError("connectionCreated observer failed")
+        observer = RecordingHandler(observer_error)
+        errors = RecordingHandler()
+        self.client.on(WebSocketEvents.createSubscriptionError, errors)
+
+        with mock.patch("websockets.connect", mock.AsyncMock(side_effect=[original, failed, fresh])):
+            first = await self.start_connection(
+                self.client.open_connection("wss://example.test", "token"),
+                original,
+                connection_details_frame("saved"),
+            )
+            subscription = await self.confirm_subscription(original)
+            confirmed = subscription.get_subscription_info()
+            await original.close()
+            await first
+
+            self.client.on(WebSocketEvents.connectionCreated, observer)
+            failed.push(connection_details_frame("renewed", "Successful"))
+            try:
+                with self.assertRaises(RuntimeError) as error:
+                    await self.client.recover_connection()
+            finally:
+                self.client.off(WebSocketEvents.connectionCreated, observer)
+            self.assertIs(error.exception, observer_error)
+            self.assertTrue(failed.closed)
+            self.assertEqual(subscription.get_subscription_info(), confirmed)
+
+            creation = asyncio.create_task(self.client.create_subscription(OTHER_FILTERS))
+            await asyncio.sleep(0)
+            await self.start_connection(
+                self.client.recover_connection(), fresh, connection_details_frame("fresh", "Failed")
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "session changed") as error:
+                await creation
+            self.assertEqual(errors.calls, [(error.exception,)])
+            self.assertIsNone(subscription.get_subscription_info())
+            self.assertEqual(fresh.sent, [])
+            await self.confirm_subscription(fresh)
+
     async def test_client_rejects_foreign_and_separately_constructed_subscriptions(self):
         first_client = self.sdk.create_web_socket_client()
         second_client = self.sdk.create_web_socket_client()
@@ -1092,6 +1134,26 @@ class WebSocketClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(error.exception, failure)
         self.assertEqual(send_errors.calls, [(failure,)])
         fake_socket.send.assert_awaited_once()
+
+    async def test_cancelled_readiness_waits_do_not_send_when_the_socket_becomes_ready(self):
+        send = asyncio.create_task(self.client.send_message({"id": "cancelled"}))
+        creation = asyncio.create_task(self.client.create_subscription(EVENT_FILTERS))
+        await asyncio.sleep(0)
+        for method, operation in (("send_message", send), ("create_subscription", creation)):
+            with self.subTest(method=method):
+                operation.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await operation
+
+        socket = FakeWebSocket()
+        with mock.patch("websockets.connect", mock.AsyncMock(return_value=socket)):
+            await self.start_connection(
+                self.client.open_connection("wss://example.test", "token"),
+                socket,
+                connection_details_frame(),
+            )
+            self.assertEqual(socket.sent, [])
+            await self.confirm_subscription(socket)
 
     async def test_subscription_creation_timeout_does_not_send_after_readiness(self):
         not_ready = RecordingHandler()

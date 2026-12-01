@@ -1,6 +1,6 @@
 # Give each WebSocket client one connection lifecycle
 
-The SDK coordinates WebSocket setup across public method overrides today, which makes it possible for setup and close to disagree about which socket belongs to a client. Each `WebSocketClient` will own one connection at a time and one SDK-managed subscription. The SDK can create multiple clients, each with its own connection and subscription.
+The SDK previously coordinated WebSocket setup across public method overrides, allowing setup and close to disagree about which socket belonged to a client. Each `WebSocketClient` owns one connection at a time and one SDK-managed subscription. The SDK can create multiple clients, each with its own connection and subscription.
 
 ## Consequences
 
