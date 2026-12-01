@@ -1224,6 +1224,21 @@ class WebSocketTokenRequestTest(unittest.IsolatedAsyncioTestCase):
                 await client.create_new_connection()
         self.assertEqual(seen, ["override", ("refresh", loop), ("token", loop), ("setup", loop)])
 
+    async def test_platform_adapter_keeps_delegated_refresh_callbacks_on_the_loop(self):
+        class PlatformAdapter:
+            def post(adapter, path, body=None):
+                return self.platform.post(path, body=body)
+
+        client = WebSocketClient(PlatformAdapter())
+        loop = asyncio.get_running_loop()
+        seen = []
+        self.platform.on(Events.refreshError, lambda _: seen.append(asyncio.get_running_loop()))
+
+        with mock.patch.object(Session, "send", side_effect=ReadTimeout("refresh request timed out")):
+            with self.assertRaises(ApiException):
+                await client.recover_connection()
+        self.assertEqual(seen, [loop])
+
     async def test_refresh_from_a_superseded_login_cannot_open_a_websocket(self):
         await self.assert_refresh_from_previous_session_cannot_open_websocket(
             lambda: self.platform.login(jwt="jwt"), "new-login",

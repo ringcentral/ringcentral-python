@@ -18,7 +18,7 @@ def _call_on_callback_loop(callback, *args, **kwargs):
 
 
 async def _offload_with_callbacks(operation):
-    """Run an overridden synchronous token getter with its SDK callbacks on the loop."""
+    """Keep SDK callbacks on the loop when offloading synchronous token adapters."""
     loop = asyncio.get_running_loop()
     caller_context = copy_context()
     dispatch_lock = Lock()

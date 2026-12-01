@@ -81,7 +81,9 @@ class WebSocketClient(Observable):
 
         try:
             if getattr(type(self._platform), "_post_web_socket_token", None) is None:
-                response = await asyncio.to_thread(self._platform.post, _WEBSOCKET_TOKEN_ENDPOINT, body={})
+                response = await _offload_with_callbacks(
+                    lambda: self._platform.post(_WEBSOCKET_TOKEN_ENDPOINT, body={})
+                )
             else:
                 response = await self._platform._post_web_socket_token(_WEBSOCKET_TOKEN_ENDPOINT)
             return response.json_dict()
