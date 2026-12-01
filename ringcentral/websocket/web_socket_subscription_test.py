@@ -20,21 +20,15 @@ class FakeWebSocketClient(Observable):
     def __init__(self, responder=None, send_error=None):
         Observable.__init__(self)
         self.sent_messages = []
-        self.receive_message_listener_count = 0
+        self._subscription = None
         self._responder = responder
         self._send_error = send_error
 
-    def on(self, event, *handlers):
-        if event == WebSocketEvents.receiveMessage:
-            self.receive_message_listener_count += len(handlers)
-        return Observable.on(self, event, *handlers)
-
-    def off(self, event=None, *handlers):
-        if event == WebSocketEvents.receiveMessage:
-            self.receive_message_listener_count -= len(handlers)
-        return Observable.off(self, event, *handlers)
+    def receive(self, response):
+        self._subscription._process_message(json.dumps(response))
 
     async def _send_subscription_message(self, subscription, message, before_send):
+        self._subscription = subscription
         self.sent_messages.append(message)
         if self._send_error is not None:
             error = self._send_error
@@ -44,7 +38,7 @@ class FakeWebSocketClient(Observable):
         if self._responder is not None:
             response = self._responder(message)
             if response is not None:
-                self.trigger(WebSocketEvents.receiveMessage, json.dumps(response))
+                self.receive(response)
 
 
 def creation_response(request):
@@ -185,7 +179,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created.calls, [])
         self.assertEqual(failed.calls, [])
 
-    async def test_listener_remains_after_creation_so_notifications_are_emitted(self):
+    async def test_confirmed_subscription_receives_notifications(self):
         self.web_socket_client._responder = creation_response
         subscription = WebSocketSubscription(self.web_socket_client)
         created = RecordingHandler()
@@ -197,7 +191,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(created.calls), 1)
 
         notification = server_notification()
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(notification))
+        self.web_socket_client.receive(notification)
 
         self.assertEqual(len(notifications.calls), 1)
         self.assertEqual(notifications.calls[0][0], notification)
@@ -240,7 +234,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(created.calls), 1)
         self.assertIsNotNone(subscription.get_subscription_info())
 
-    async def test_second_creation_while_pending_is_rejected_without_new_request_or_listener(self):
+    async def test_second_creation_while_pending_is_rejected_without_new_request(self):
         self.web_socket_client._responder = None
         subscription = WebSocketSubscription(self.web_socket_client)
         created = RecordingHandler()
@@ -250,21 +244,15 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
 
         await subscription.subscribe(events=EVENT_FILTERS)
         self.assertEqual(len(self.web_socket_client.sent_messages), 1)
-        listeners_before = self.web_socket_client.receive_message_listener_count
 
         with self.assertRaises(Exception):
             await subscription.subscribe(events=EVENT_FILTERS)
 
         self.assertEqual(len(self.web_socket_client.sent_messages), 1)
-        self.assertEqual(
-            self.web_socket_client.receive_message_listener_count, listeners_before
-        )
 
         self.web_socket_client._responder = creation_response
         pending_request = self.web_socket_client.sent_messages[0]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(creation_response(pending_request))
-        )
+        self.web_socket_client.receive(creation_response(pending_request))
 
         self.assertEqual(len(created.calls), 1)
         self.assertEqual(failed.calls, [])
@@ -284,9 +272,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
 
         pending_request = self.web_socket_client.sent_messages[0]
         self.web_socket_client._responder = creation_response
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(creation_response(pending_request))
-        )
+        self.web_socket_client.receive(creation_response(pending_request))
         self.assertEqual(len(created.calls), 1)
 
         await subscription.update()
@@ -296,7 +282,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
             self.web_socket_client.sent_messages[1][1]["eventFilters"], EVENT_FILTERS
         )
 
-    async def test_failed_send_clears_pending_and_new_listener_and_retry_succeeds(self):
+    async def test_failed_send_clears_pending_and_retry_succeeds(self):
         self.web_socket_client._responder = creation_response
         self.web_socket_client._send_error = Exception("connection closed")
         subscription = WebSocketSubscription(self.web_socket_client)
@@ -311,19 +297,17 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.web_socket_client.sent_messages), 1)
         self.assertIsNone(subscription.get_subscription_info())
         self.assertEqual(created.calls, [])
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
         await subscription.subscribe(events=EVENT_FILTERS)
 
         self.assertEqual(len(self.web_socket_client.sent_messages), 2)
         self.assertEqual(len(created.calls), 1)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
         notification = server_notification()
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(notification))
+        self.web_socket_client.receive(notification)
         self.assertEqual(len(notifications.calls), 1)
 
-    async def test_removal_detaches_listener_and_later_retry_receives_notifications_once(self):
+    async def test_removal_stops_notifications_and_recreation_receives_them_once(self):
         self.web_socket_client._responder = creation_response
         subscription = WebSocketSubscription(self.web_socket_client)
         notifications = RecordingHandler()
@@ -331,18 +315,16 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
 
         await subscription.subscribe(events=EVENT_FILTERS)
         notification = server_notification()
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(notification))
+        self.web_socket_client.receive(notification)
         self.assertEqual(len(notifications.calls), 1)
 
         await subscription.remove()
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(server_notification()))
+        self.web_socket_client.receive(server_notification())
         self.assertEqual(len(notifications.calls), 1)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
         await subscription.subscribe(events=EVENT_FILTERS)
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(server_notification()))
+        self.web_socket_client.receive(server_notification())
         self.assertEqual(len(notifications.calls), 2)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
     async def test_update_send_without_response_emits_nothing_and_preserves_confirmed_state(self):
         self.web_socket_client._responder = creation_response
@@ -364,7 +346,6 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated.calls, [])
         self.assertEqual(failed.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
     async def test_confirmed_update_response_commits_envelope_and_filters_before_single_event(self):
         self.web_socket_client._responder = creation_response
@@ -453,9 +434,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(subscription.get_subscription_info(), confirmed)
 
         pending_request = self.web_socket_client.sent_messages[1]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(update_response(pending_request))
-        )
+        self.web_socket_client.receive(update_response(pending_request))
 
         self.assertEqual(len(updated.calls), 1)
         self.assertEqual(failed.calls, [])
@@ -483,9 +462,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(subscription.get_subscription_info(), confirmed)
 
         pending_request = self.web_socket_client.sent_messages[1]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(update_response(pending_request))
-        )
+        self.web_socket_client.receive(update_response(pending_request))
         self.assertEqual(updated.calls, [])
         self.assertEqual(failed.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
@@ -524,9 +501,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed.calls, [])
 
         pending_request = self.web_socket_client.sent_messages[1]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(update_response(pending_request, status=403))
-        )
+        self.web_socket_client.receive(update_response(pending_request, status=403))
         self.assertEqual(len(failed.calls), 1)
         self.assertEqual(updated.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
@@ -537,7 +512,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.web_socket_client.sent_messages), 3)
         self.assertEqual(self.web_socket_client.sent_messages[2][1]["eventFilters"], EVENT_FILTERS)
 
-    async def test_removal_send_without_response_preserves_state_listener_and_emits_nothing(self):
+    async def test_removal_send_without_response_preserves_state_and_emits_nothing(self):
         self.web_socket_client._responder = creation_response
         subscription = WebSocketSubscription(self.web_socket_client)
         await subscription.subscribe(events=EVENT_FILTERS)
@@ -558,12 +533,11 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed.calls, [])
         self.assertEqual(failed.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(server_notification()))
+        self.web_socket_client.receive(server_notification())
         self.assertEqual(len(notifications.calls), 1)
 
-    async def test_confirmed_removal_clears_state_and_detaches_listener_before_single_event(self):
+    async def test_confirmed_removal_clears_state_before_single_event(self):
         self.web_socket_client._responder = creation_response
         subscription = WebSocketSubscription(self.web_socket_client)
         await subscription.subscribe(events=EVENT_FILTERS)
@@ -573,13 +547,7 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         observed_at_event = []
 
         def on_removed(*args):
-            observed_at_event.append(
-                (
-                    args,
-                    subscription.get_subscription_info(),
-                    self.web_socket_client.receive_message_listener_count,
-                )
-            )
+            observed_at_event.append((args, subscription.get_subscription_info()))
 
         removed = RecordingHandler()
         failed = RecordingHandler()
@@ -593,11 +561,10 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(removed.calls), 1)
         self.assertEqual(removed.calls[0], ())
         self.assertEqual(failed.calls, [])
-        self.assertEqual(observed_at_event, [((), None, 0)])
+        self.assertEqual(observed_at_event, [((), None)])
         self.assertIsNone(subscription.get_subscription_info())
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(server_notification()))
+        self.web_socket_client.receive(server_notification())
         self.assertEqual(len(notifications.calls), 0)
 
     async def test_rejected_removal_response_emits_single_error_and_preserves_everything(self):
@@ -624,9 +591,8 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(removed.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
-        self.web_socket_client.trigger(WebSocketEvents.receiveMessage, json.dumps(server_notification()))
+        self.web_socket_client.receive(server_notification())
         self.assertEqual(len(notifications.calls), 1)
 
         self.web_socket_client._responder = removal_response
@@ -634,7 +600,6 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(removed.calls), 1)
         self.assertIsNone(subscription.get_subscription_info())
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
     async def test_unrelated_removal_response_is_ignored_and_pending_removal_still_completes(self):
         def unrelated_removal_response(request):
@@ -658,19 +623,15 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed.calls, [])
         self.assertEqual(failed.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
         pending_request = self.web_socket_client.sent_messages[1]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(removal_response(pending_request))
-        )
+        self.web_socket_client.receive(removal_response(pending_request))
 
         self.assertEqual(len(removed.calls), 1)
         self.assertEqual(failed.calls, [])
         self.assertIsNone(subscription.get_subscription_info())
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
-    async def test_removal_send_failure_preserves_state_and_listener_and_permits_retry(self):
+    async def test_removal_send_failure_preserves_state_and_permits_retry(self):
         self.web_socket_client._responder = creation_response
         subscription = WebSocketSubscription(self.web_socket_client)
         await subscription.subscribe(events=EVENT_FILTERS)
@@ -688,23 +649,18 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed.calls, [])
         self.assertEqual(failed.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
         pending_request = self.web_socket_client.sent_messages[1]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(removal_response(pending_request))
-        )
+        self.web_socket_client.receive(removal_response(pending_request))
         self.assertEqual(removed.calls, [])
         self.assertEqual(failed.calls, [])
         self.assertIs(subscription.get_subscription_info(), confirmed)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
 
         self.web_socket_client._responder = removal_response
         await subscription.remove()
 
         self.assertEqual(len(removed.calls), 1)
         self.assertIsNone(subscription.get_subscription_info())
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
     async def test_overlapping_removal_and_update_while_removal_pending_are_rejected_without_side_effects(self):
         self.web_socket_client._responder = creation_response
@@ -728,18 +684,14 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(self.web_socket_client.sent_messages), 2)
         self.assertIs(subscription.get_subscription_info(), confirmed)
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 1)
         self.assertEqual(removed.calls, [])
         self.assertEqual(failed.calls, [])
 
         pending_request = self.web_socket_client.sent_messages[1]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(removal_response(pending_request))
-        )
+        self.web_socket_client.receive(removal_response(pending_request))
         self.assertEqual(len(removed.calls), 1)
         self.assertEqual(failed.calls, [])
         self.assertIsNone(subscription.get_subscription_info())
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
     async def test_duplicate_and_late_responses_after_completion_produce_no_events_or_changes(self):
         self.web_socket_client._responder = creation_response
@@ -762,12 +714,8 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         stored = subscription.get_subscription_info()
 
         update_request = self.web_socket_client.sent_messages[1]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(update_response(update_request))
-        )
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(creation_response(creation_request))
-        )
+        self.web_socket_client.receive(update_response(update_request))
+        self.web_socket_client.receive(creation_response(creation_request))
         self.assertEqual(len(updated.calls), 1)
         self.assertIs(subscription.get_subscription_info(), stored)
         self.assertEqual(failed.calls, [])
@@ -779,18 +727,13 @@ class WebSocketSubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(subscription.get_subscription_info())
 
         removal_request = self.web_socket_client.sent_messages[2]
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(removal_response(removal_request))
-        )
-        self.web_socket_client.trigger(
-            WebSocketEvents.receiveMessage, json.dumps(update_response(update_request))
-        )
+        self.web_socket_client.receive(removal_response(removal_request))
+        self.web_socket_client.receive(update_response(update_request))
         self.assertEqual(len(removed.calls), 1)
         self.assertEqual(len(updated.calls), 1)
         self.assertEqual(failed.calls, [])
         self.assertEqual(remove_failed.calls, [])
         self.assertIsNone(subscription.get_subscription_info())
-        self.assertEqual(self.web_socket_client.receive_message_listener_count, 0)
 
     async def test_responses_correlated_by_message_id_regardless_of_type(self):
         self.web_socket_client._responder = creation_response

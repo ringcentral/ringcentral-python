@@ -198,6 +198,11 @@ class WebSocketClient(Observable):
                 message = await websocket.recv()
                 if self._is_current_connection(connection_info):
                     self.trigger(WebSocketEvents.receiveMessage, message)
+                    if self._is_current_connection(connection_info) and self._subscription is not None:
+                        try:
+                            self._subscription._process_message(message)
+                        except Exception as error:
+                            self._report_error_event(WebSocketEvents.receiveMessageError, error)
                     await asyncio.sleep(0)
         except Exception as error:
             if self._is_current_connection(connection_info):
@@ -285,7 +290,7 @@ class WebSocketClient(Observable):
                 bool: True if any handler was triggered, False if the event has no handlers.
 
             Note:
-                - receiveMessage handlers are invoked independently: if one raises, the remaining handlers still receive the same raw message and one receiveMessageError event is triggered with the original exception.
+                - receiveMessage dispatches raw observers independently of managed subscription processing. Each failing observer emits a separate receiveMessageError with the original exception.
                 - receiveMessageError handlers are also invoked independently: a failing error handler is contained so error reporting and reception continue.
                 - Every other event keeps the default dispatch behavior.
         """
@@ -467,8 +472,8 @@ class WebSocketClient(Observable):
                 Exception: If any error occurs during the process, if events are omitted, None, or empty, if a subscription creation is already in progress, or if a subscription already exists.
 
             Note:
-                - Events are required: an omitted argument is rejected by ordinary Python argument checking, and None or empty events raise "Events are undefined" before any request is sent or any receive listener is attached.
-                - The client retains and reuses a single subscription object; a retry after a failed creation and a creation after removal reuse the retained object's existing registration flow with the newly supplied events.
+                - Events are required: an omitted argument is rejected by ordinary Python argument checking, and None or empty events raise "Events are undefined" before any request is sent.
+                - The client retains and reuses a single subscription object; a retry after a failed creation and a creation after removal reuse that object with the newly supplied events.
                 - Rejects a call while a subscription creation is already in progress with "WebSocket subscription creation is already in progress; wait for subscriptionCreated or createSubscriptionError before retrying".
                 - Rejects a call after a subscription has been created with "A WebSocket subscription already exists; use update_subscription() to change its events or remove_subscription() before creating another".
                 - Rejections are delivered through the createSubscriptionError event and raised to the caller.

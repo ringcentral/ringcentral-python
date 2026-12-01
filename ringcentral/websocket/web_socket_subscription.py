@@ -3,10 +3,8 @@
 import asyncio
 import json
 import uuid
-from contextlib import suppress
 from dataclasses import dataclass, field
 
-from observable import EventNotFound, HandlerNotFound
 from .events import WebSocketEvents
 from .._observable import Observable
 
@@ -40,7 +38,6 @@ class WebSocketSubscription(Observable):
         self._event_filters = []
         self._subscription = None
         self._pending_operation = None
-        self._receive_message_listener_attached = False
 
     def _operation_pending(self):
         return self._pending_operation is not None
@@ -51,12 +48,6 @@ class WebSocketSubscription(Observable):
         if operation is not None and operation.confirmation_timer is not None:
             operation.confirmation_timer.cancel()
 
-    def _detach_receive_listener(self):
-        if self._receive_message_listener_attached:
-            self._receive_message_listener_attached = False
-            with suppress(EventNotFound, HandlerNotFound):
-                self._web_socket_client.off(WebSocketEvents.receiveMessage, self.on_message)
-
     def _start_write(self, operation):
         if self._pending_operation is not operation:
             raise RuntimeError("WebSocket session changed before the subscription request could be sent")
@@ -64,21 +55,13 @@ class WebSocketSubscription(Observable):
 
     async def _send_operation(self, operation, request):
         self._pending_operation = operation
-        newly_attached = False
         try:
-            if not self._receive_message_listener_attached:
-                self._web_socket_client.on(WebSocketEvents.receiveMessage, self.on_message)
-                self._receive_message_listener_attached = True
-                newly_attached = True
-
             await self._web_socket_client._send_subscription_message(
                 self, request, before_send=lambda: self._start_write(operation)
             )
         except (Exception, asyncio.CancelledError):
             if self._pending_operation is operation and not operation.write_started:
                 self._clear_pending()
-                if newly_attached:
-                    self._detach_receive_listener()
             raise
 
     def _reconcile_after_recovery(self):
@@ -101,15 +84,16 @@ class WebSocketSubscription(Observable):
         if self._pending_operation is not operation:
             return
         self._clear_pending()
-        if self._subscription is None:
-            self._detach_receive_listener()
         error = TimeoutError(f"WebSocket subscription {operation.kind} outcome is unknown after recovery")
         self._web_socket_client.trigger(_OPERATION_ERROR_EVENTS[operation.kind], error)
 
-    def on_message(self, message):
+    def _process_message(self, message):
+        operation = self._pending_operation
+        if self._subscription is None and operation is None:
+            return
+
         message_json = json.loads(message)
         header = message_json[0]
-        operation = self._pending_operation
         if (
             operation is not None
             and header.get("messageId") == operation.message_id
@@ -238,7 +222,6 @@ class WebSocketSubscription(Observable):
         """Discard the confirmed and pending state for this subscription."""
         self._subscription = None
         self._clear_pending()
-        self._detach_receive_listener()
 
     def destroy(self):
         self.reset()

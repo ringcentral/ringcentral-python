@@ -19,6 +19,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - The SDK requires CPython 3.11 or later. CI tests CPython 3.11 through 3.15.
 - WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
 - Each WebSocket client manages one subscription. Use the object from `subscriptionCreated` to update or remove it. Overrides of `send_message()` apply to direct calls.
+- Managed subscription frame processing is private. If you used `WebSocketSubscription.on_message()`, consume the client's subscription events.
 - The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
 - Each WebSocket client owns one connection. Setup waits up to 10 seconds for the initial `ConnectionDetails` frame, and close invalidates any pending setup.
 - WebSocket setup and recovery use built-in Platform authentication. Token and OAuth refresh HTTP run off the event loop, and SDK callbacks run on that loop.
@@ -147,6 +148,15 @@ Awaiting `create_subscription()`, `update_subscription()`, or
 reports server confirmation. The corresponding `createSubscriptionError`,
 `updateSubscriptionError`, or `removeSubscriptionError` event reports failure. Register your
 event handlers before submitting the request.
+
+To observe raw WebSocket messages, register a `receiveMessage` handler.
+The SDK delivers the original message to raw observers before it processes the
+message for an active subscription or a pending subscription request. The socket
+continues to deliver raw messages after confirmed removal or a session reset.
+`off(WebSocketEvents.receiveMessage)` clears raw observers independently of
+managed subscription events. Calling `trigger(WebSocketEvents.receiveMessage, message)`
+dispatches only raw observers. A failing raw observer or managed processing step
+emits its own `receiveMessageError` with the original exception. Reception continues.
 
 After a disconnect or an intentional close, call `recover_connection()` to try
 to restore the previous session. The SDK applies the result before emitting
