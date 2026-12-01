@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # encoding: utf-8
-from .._observable import Observable, _offload_web_socket_token
+from .._observable import Observable
 import websockets
 from .web_socket_subscription import WebSocketSubscription
 from .events import WebSocketEvents
@@ -45,8 +45,9 @@ class WebSocketClient(Observable):
     async def create_new_connection(self):
         """Open a fresh connection and receive messages until it closes.
 
-        SDK-managed setup fetches its token off the event loop. SDK callbacks
-        run on the event loop. Use a separate client for a second live connection.
+        SDK-managed setup uses built-in Platform authentication and fetches its
+        token off the event loop. SDK callbacks run on the event loop. Use a
+        separate client for a second live connection.
         This call raises if the client is ready, closing, or already setting up.
 
         Setup waits up to 10 seconds for the first ConnectionDetails frame.
@@ -58,7 +59,11 @@ class WebSocketClient(Observable):
 
     def get_web_socket_token(self):
         """
-            Retrieves a WebSocket token.
+            Retrieves a WebSocket token through the public Platform POST method.
+
+            Call this method directly for custom token handling. SDK-managed
+            connection setup and recovery use built-in Platform authentication
+            independently of token getter and Platform request overrides.
 
             Returns:
                 dict: WebSocket token containing URI and access token.
@@ -79,22 +84,9 @@ class WebSocketClient(Observable):
             self._report_error_event(WebSocketEvents.getTokenError, e)
             raise
 
-    _default_token_getter = get_web_socket_token
-
     async def _get_web_socket_token_async(self):
-        get_token = self.get_web_socket_token
-        if getattr(get_token, "__func__", None) is not WebSocketClient._default_token_getter:
-            if getattr(type(self._platform), "_run_custom_web_socket_token", None) is not None:
-                return await self._platform._run_custom_web_socket_token(get_token)
-            return await _offload_web_socket_token(self._platform, get_token)
-
         try:
-            if getattr(type(self._platform), "_post_web_socket_token", None) is None:
-                response = await _offload_web_socket_token(
-                    self._platform, lambda: self._platform.post(_WEBSOCKET_TOKEN_ENDPOINT, body={})
-                )
-            else:
-                response = await self._platform._post_web_socket_token(_WEBSOCKET_TOKEN_ENDPOINT)
+            response = await self._platform._post_web_socket_token(_WEBSOCKET_TOKEN_ENDPOINT)
             return response.json_dict()
         except Exception as error:
             self._report_error_event(WebSocketEvents.getTokenError, error)
@@ -358,8 +350,11 @@ class WebSocketClient(Observable):
         """Attempt explicit session recovery and receive messages until close.
 
         After close or disconnect, use this method to try the saved recovery
-        token with a fresh WebSocket access token. SDK callbacks run on the event
-        loop. This call raises if the client is ready, closing, or already setting up.
+        token with a fresh WebSocket access token. Built-in Platform authentication
+        fetches the token off the event loop, and SDK callbacks run on that loop.
+        Cancelling token acquisition prevents dialing. A shared OAuth refresh can
+        finish separately. This call raises if the client is ready, closing, or
+        already setting up.
         The recovery outcome is applied before connectionCreated. A recovered
         session retains confirmed subscriptions, and a fresh session clears
         them so the application can subscribe again.

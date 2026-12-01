@@ -20,7 +20,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
 - The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
 - Each WebSocket client owns one connection. Setup waits up to 10 seconds for the initial `ConnectionDetails` frame, and close invalidates any pending setup.
-- Initial WebSocket connections and recovery fetch their tokens off the event loop. SDK callbacks, including OAuth refresh callbacks, still run on that loop.
+- WebSocket setup and recovery use built-in Platform authentication. Token and OAuth refresh HTTP run off the event loop, and SDK callbacks run on that loop.
   Cancelling a setup stops that connection attempt. A shared OAuth refresh can still finish for the current login.
 - WebSocket recovery uses the saved connection token, keeps confirmed subscriptions when RingCentral restores the session, and reports interrupted requests with unknown outcomes through their subscription error events.
 - WebSocket subscription failures remain available through exceptions and error events, leaving any stdout output to the application.
@@ -122,6 +122,12 @@ The SDK uses its own setup path for `create_new_connection()` and
 `recover_connection()`. Applications with their own WebSocket URI and access
 token can call `open_connection()` directly. If a subclass overrides
 `open_connection()`, applications invoke that override with a direct call.
+
+SDK-managed setup and recovery use built-in token acquisition. Overrides of
+`get_web_socket_token()` and Platform request or refresh methods apply to direct
+application calls. SDK token and OAuth refresh callbacks run on the event loop.
+Cancelling setup during token acquisition prevents dialing. A shared OAuth
+refresh can finish for the current login after that setup is cancelled.
 
 Each call to `send_message()` or `create_subscription()` waits up to 10 seconds
 for the connection to become ready. On expiry, the SDK emits `connectionNotReady`
