@@ -15,62 +15,46 @@ from weakref import WeakSet
 
 
 _CONNECTION_DETAILS_TIMEOUT = 10
+_HEARTBEAT_INTERVAL = 600
 _WEBSOCKET_TOKEN_ENDPOINT = "/restapi/oauth/wstoken"
 
 
 _READINESS_TIMEOUT = 10
 _subscription_write = ContextVar("_subscription_write", default=None)
-_connection_setup = ContextVar("_connection_setup", default=None)
 
 
 @dataclass
 class _ConnectionSetup:
-    client: "WebSocketClient"
-    error_event: str
-    recovery_token: str | None = None
-    recovery_attempt: tuple | None = None
-    interrupted_error: Exception | None = None
-    completed: bool = False
+    socket: websockets.ClientConnection | None = None
 
 
 class WebSocketClient(Observable):
     def __init__(self, platform):
         Observable.__init__(self)
         self._platform = platform
-        self._web_socket = None
+        self._connection_info = None
+        self._owned_socket = None
         self._recovery_token = None
-        self._recovery_attempt = None
+        self._setup_attempt = None
         self._session_generation = 0
-        self._done = False
         self._ready_since = None
         self._readiness_waiters = {}
-        self._heartbeat_task = None
-        self._retiring_socket_tasks = set()
         self._subscription = None
         self._session_subscriptions = WeakSet()
 
     async def create_new_connection(self):
+        """Open a fresh connection and receive messages until it closes.
+
+        SDK-managed setup fetches its token off the event loop. SDK callbacks
+        run on the event loop. Use a separate client for a second live connection.
+        This call raises if the client is ready, closing, or already setting up.
+
+        Setup waits up to 10 seconds for the first ConnectionDetails frame.
+        Setup failures raise the original exception and emit createConnectionError.
+        Cancellation propagates and closes the provisional socket if one opened.
+        OAuth refresh can finish separately after cancellation during token acquisition.
         """
-        Creates a new WebSocket connection.
-
-        Returns:
-            Any: Response object containing the result of the connection creation.
-
-        Raises:
-            Exception: If any error occurs during the process.
-
-        Note:
-            - Fetches the WebSocket token off the event loop. SDK callbacks run on that loop.
-            - Attempts to open a WebSocket connection using the retrieved token's URI and access token.
-            - Reports a connection setup failure once through createConnectionError and raises the original exception.
-            - Waits up to 10 seconds for the initial ConnectionDetails frame after opening the socket.
-            - Timeout, setup failure, and cancellation before readiness close the socket if it opened.
-            - Cancellation during token acquisition prevents dialing. The HTTP request may already be in flight.
-            - A shared OAuth refresh may finish later and update the current login.
-        """
-        error_event = WebSocketEvents.createConnectionError
-        ws_uri, ws_access_token = await self._get_connection_parameters(error_event)
-        return await self._delegate_open(ws_uri, ws_access_token, _ConnectionSetup(self, error_event))
+        return await self._run_connection(WebSocketEvents.createConnectionError)
 
     def get_web_socket_token(self):
         """
@@ -116,76 +100,40 @@ class WebSocketClient(Observable):
             self._report_error_event(WebSocketEvents.getTokenError, error)
             raise
 
-    async def _get_connection_parameters(self, setup_error_event):
-        try:
-            token = await self._get_web_socket_token_async()
-            return token["uri"], token["ws_access_token"]
-        except Exception as error:
-            self._report_error_event(setup_error_event, error)
-            raise
-
     async def open_connection(self, ws_uri, ws_access_token):
+        """Open a socket with the supplied token and receive messages until close.
+
+        Call this method directly when you already have a WebSocket URI and token.
+        Setup raises if this client is ready, closing, or already setting up.
+        A valid ConnectionDetails frame must arrive within 10 seconds of opening
+        the socket. Setup failures close the provisional socket and emit
+        createConnectionError with the original exception. Caller cancellation
+        propagates.
+
+        A receive error on the active socket emits receiveMessageError. When the
+        connection ends, its readiness and JSON heartbeat end with it.
         """
-            Opens a WebSocket connection.
+        return await self._run_connection(
+            WebSocketEvents.createConnectionError, address=(ws_uri, ws_access_token)
+        )
 
-            Args:
-                ws_uri (str): The WebSocket URI.
-                ws_access_token (str): The access token for WebSocket authentication.
+    async def _run_connection(self, error_event, *, address=None, recover=False):
+        if self._owned_socket is not None or self._setup_attempt is not None:
+            error = RuntimeError("A WebSocket connection is already ready, closing, or setup is already in progress")
+            self._report_error_event(error_event, error)
+            raise error
 
-            Raises:
-                Exception: If any error occurs during the process.
-
-            Note:
-                - Attempts to establish a WebSocket connection to the provided URI with the given access token.
-                - Upon successful connection, sets up a heartbeat mechanism to maintain the connection.
-                - Triggers the connectionCreated event upon successful connection establishment.
-                - Listens for incoming messages and triggers the receiveMessage event for each received message.
-                - Isolates receive-message handler failures so a handler that raises does not stop delivery to the remaining handlers or reception of future messages; each failure triggers the receiveMessageError event with the original exception.
-                - Waits up to 10 seconds for the initial ConnectionDetails frame after opening the socket.
-                - Closes the opened socket if setup fails, times out, or is cancelled before readiness.
-                - Reports a setup failure once through createConnectionError and raises the original error. Cancellation propagates to the calling task.
-                - A failure from receiving messages after the initial handshake triggers the receiveMessageError event once; it is not reported as a connection-creation error and does not propagate to the connection-setup or recovery wrappers.
-                - When the receive loop terminates (receive failure, cancellation, or intentional closure), the client is marked not ready and its heartbeat task is cancelled.
-                - An intentional closure does not trigger the receiveMessageError event.
-        """
-        setup = _connection_setup.get()
-        if setup is not None and setup.client is self:
-            # A delegated call owns error reporting. Keep its context out of callbacks.
-            token = _connection_setup.set(None)
-            try:
-                return await self._open_connection(ws_uri, ws_access_token, setup)
-            finally:
-                _connection_setup.reset(token)
-
-        setup = _ConnectionSetup(self, WebSocketEvents.createConnectionError)
-        return await self._run_connection_setup(setup, self._open_connection, ws_uri, ws_access_token, setup)
-
-    async def _delegate_open(self, ws_uri, ws_access_token, setup):
-        token = _connection_setup.set(setup)
-        try:
-            return await self._run_connection_setup(setup, self.open_connection, ws_uri, ws_access_token)
-        finally:
-            _connection_setup.reset(token)
-
-    async def _run_connection_setup(self, setup, opener, *args):
-        try:
-            return await opener(*args)
-        except (Exception, asyncio.CancelledError) as error:
-            reported_error = setup.interrupted_error if isinstance(error, asyncio.CancelledError) else error
-            if not setup.completed and reported_error is not None:
-                token = _connection_setup.set(None)
-                try:
-                    self._report_error_event(setup.error_event, reported_error)
-                finally:
-                    _connection_setup.reset(token)
-            raise
-
-    async def _open_connection(self, ws_uri, ws_access_token, setup):
-        recovery_token, recovery_attempt = setup.recovery_token, setup.recovery_attempt
-        websocket = None
+        setup = _ConnectionSetup()
+        self._setup_attempt = setup
+        recovery_token = self._recovery_token if recover else None
         connection_info = None
         try:
-            self._check_recovery_source(recovery_attempt)
+            if address is None:
+                token = await self._get_web_socket_token_async()
+                address = token["uri"], token["ws_access_token"]
+            self._ensure_pending_setup(setup)
+
+            ws_uri, ws_access_token = address
             uri = urlsplit(ws_uri)
             query = [
                 (name, value) for name, value in parse_qsl(uri.query, keep_blank_values=True)
@@ -195,8 +143,12 @@ class WebSocketClient(Observable):
             if recovery_token is not None:
                 query.append(("wsc", recovery_token))
             websocket = await websockets.connect(urlunsplit(uri._replace(query=urlencode(query))))
+            setup.socket = websocket
+            self._ensure_pending_setup(setup)
             async with asyncio.timeout(_CONNECTION_DETAILS_TIMEOUT):
                 connection_message = await websocket.recv()
+            self._ensure_pending_setup(setup)
+
             connection_details = json.loads(connection_message)
             if (
                 not isinstance(connection_details, list)
@@ -206,61 +158,85 @@ class WebSocketClient(Observable):
             ):
                 raise ValueError("Expected an initial WebSocket ConnectionDetails frame")
 
-            self._check_recovery_source(recovery_attempt)
-            previous = self._web_socket
             self._apply_connection_details(connection_details, recovery_token)
-            self._done = False
             connection_info = {
                 "connection": websocket,
                 "connection_details": connection_message,
             }
-            self._web_socket = connection_info
-            self._recovery_attempt = None
-            if previous is not None and previous["connection"] is not websocket:
-                self._retire_socket(previous["connection"])
+            self._connection_info = connection_info
+            self._owned_socket = websocket
+            setup.socket = None
+            self._setup_attempt = None
             self._is_ready = True
             self.trigger(WebSocketEvents.connectionCreated, self)
-            setup.completed = True
         except (Exception, asyncio.CancelledError) as error:
-            if connection_info is not None and self._web_socket is connection_info:
+            socket_to_close = setup.socket
+            if self._setup_attempt is setup:
+                self._owned_socket = socket_to_close
+            if connection_info is not None and self._is_current_connection(connection_info):
                 self._is_ready = False
-                self._web_socket = None
+                self._connection_info = None
+                socket_to_close = connection_info["connection"]
             try:
-                if websocket is not None:
-                    await self._close_socket(websocket)
-            except asyncio.CancelledError:
-                # Cancellation during close can hide an already known setup error.
+                if socket_to_close is not None:
+                    with suppress(Exception):
+                        await self._close_socket(socket_to_close)
+            finally:
+                if self._setup_attempt is setup:
+                    self._setup_attempt = None
                 if isinstance(error, Exception):
-                    setup.interrupted_error = error
-                raise
+                    self._report_error_event(error_event, error)
             raise
 
-        # heartbeat every 10 minutes
-        async def timer_function():
-            while True:
-                if self._web_socket is not connection_info or self._done:
-                    timer.cancel()
-                    break
-                await asyncio.sleep(600)
-                if self._web_socket is connection_info and not self._done:
-                    await self.send_message([{"type": "Heartbeat", "messageId": str(uuid.uuid4())}])
-        timer = asyncio.create_task(timer_function())
-        self._heartbeat_task = timer
+        await self._receive_messages(connection_info)
 
+    def _ensure_pending_setup(self, setup):
+        if self._setup_attempt is not setup:
+            raise RuntimeError("WebSocket connection setup was invalidated")
+
+    def _is_current_connection(self, connection_info):
+        return self._connection_info is connection_info and self._is_ready
+
+    async def _receive_messages(self, connection_info):
+        if not self._is_current_connection(connection_info):
+            return
+        websocket = connection_info["connection"]
+        heartbeat = asyncio.create_task(self._send_heartbeat(connection_info))
+        receive_error = None
         try:
             await asyncio.sleep(0)
-            while self._web_socket is connection_info:
+            while self._is_current_connection(connection_info):
                 message = await websocket.recv()
-                if self._web_socket is connection_info:
+                if self._is_current_connection(connection_info):
                     self.trigger(WebSocketEvents.receiveMessage, message)
                     await asyncio.sleep(0)
-        except Exception as e:
-            if self._web_socket is connection_info and not self._done:
-                self.trigger(WebSocketEvents.receiveMessageError, e)
+        except Exception as error:
+            if self._is_current_connection(connection_info):
+                receive_error = error
         finally:
-            if self._web_socket is connection_info:
+            heartbeat.cancel()
+            if self._is_current_connection(connection_info):
                 self._is_ready = False
-            timer.cancel()
+                with suppress(Exception):
+                    await self._close_socket(websocket)
+            await asyncio.gather(heartbeat, return_exceptions=True)
+
+        if receive_error is not None and self._connection_info is connection_info:
+            self.trigger(WebSocketEvents.receiveMessageError, receive_error)
+
+    async def _send_heartbeat(self, connection_info):
+        websocket = connection_info["connection"]
+        while True:
+            await asyncio.sleep(_HEARTBEAT_INTERVAL)
+            if not self._is_current_connection(connection_info):
+                return
+            message = [{"type": "Heartbeat", "messageId": str(uuid.uuid4())}]
+            try:
+                await websocket.send(json.dumps(message))
+            except Exception as error:
+                if self._is_current_connection(connection_info):
+                    self._report_error_event(WebSocketEvents.sendMessageError, error)
+                return
 
     def _apply_connection_details(self, details, recovery_token):
         body = details[1] if len(details) > 1 else None
@@ -284,25 +260,22 @@ class WebSocketClient(Observable):
                     subscription.reset()
             self._session_generation += 1
 
-    def _retire_socket(self, websocket):
-        task = asyncio.create_task(self._close_socket(websocket))
-        self._retiring_socket_tasks.add(task)
-        task.add_done_callback(self._retiring_socket_tasks.discard)
-
     def _track_subscription(self, subscription):
         self._session_subscriptions.add(subscription)
 
     async def _close_socket(self, websocket):
         async def close():
-            with suppress(Exception):
-                await websocket.close()
+            await websocket.close()
+            if self._owned_socket is websocket:
+                self._owned_socket = None
 
         close_task = asyncio.create_task(close())
         try:
             await asyncio.shield(close_task)
         except asyncio.CancelledError:
             # Let the close handshake finish before propagating cancellation.
-            await asyncio.shield(close_task)
+            with suppress(Exception):
+                await asyncio.shield(close_task)
             raise
 
     def _report_error_event(self, event, *args):
@@ -356,80 +329,50 @@ class WebSocketClient(Observable):
         return True
 
     def get_connection_info(self):
-        return self._web_socket
+        return self._connection_info
 
     def get_connection(self):
-        return self._web_socket["connection"]
+        return self._connection_info["connection"]
 
     async def close_connection(self):
-        """
-            Closes the WebSocket connection.
+        """Invalidate pending setup and close this client's socket if present.
 
-            Raises:
-                Exception: If any error occurs during the process.
-
-            Note:
-                - Sets the `_done` flag to True to signal the termination of the heartbeat mechanism.
-                - Sets the `_is_ready` flag to False to indicate that the connection is no longer ready.
-                - Retrieves the WebSocket connection using `get_connection`.
-                - Closes the WebSocket connection.
-                - Triggers the closeConnectionError event if an error occurs during the closing process and raises the exception.
+        This method can also be called when setup has not opened a socket or
+        when the connection has already closed. Socket close failures emit
+        closeConnectionError and raise the original exception.
         """
-        try:
-            self._done = True
-            self._is_ready = False
-            ws_connection = self.get_connection()
-            await ws_connection.close()
-        except Exception as e:
-            self.trigger(WebSocketEvents.closeConnectionError, e)
-            raise
+        setup = self._setup_attempt
+        self._setup_attempt = None
+        if setup is not None:
+            self._owned_socket = setup.socket
+            setup.socket = None
+        self._is_ready = False
+        if self._owned_socket is not None:
+            try:
+                await self._close_socket(self._owned_socket)
+            except Exception as error:
+                self._report_error_event(WebSocketEvents.closeConnectionError, error)
+                raise
 
     async def recover_connection(self):
-        """Reconnect and report setup failures through recoverConnectionError.
+        """Attempt explicit session recovery and receive messages until close.
 
-        The client requests a fresh WebSocket access token off the event loop and
-        sends the saved connection recovery token when available. SDK callbacks
-        run on the event loop. A second recovery attempt for the same connection
-        raises while its first handshake is pending. A recovered session retains
-        confirmed subscriptions. The recovery outcome is applied before connectionCreated.
-        A fresh session clears their state so the application can subscribe again.
+        After close or disconnect, use this method to try the saved recovery
+        token with a fresh WebSocket access token. SDK callbacks run on the event
+        loop. This call raises if the client is ready, closing, or already setting up.
+        The recovery outcome is applied before connectionCreated. A recovered
+        session retains confirmed subscriptions, and a fresh session clears
+        them so the application can subscribe again.
 
         A possibly transmitted subscription request has up to 10 seconds after
         successful recovery to receive its confirmation. An unresolved request
-        reports an unknown outcome through its subscription error event. The
-        application can reconcile the server state before deciding whether to retry.
+        reports an unknown outcome through its subscription error event.
 
-        The opened socket is closed if waiting for the initial ConnectionDetails
-        frame fails, exceeds 10 seconds, or is cancelled. The original error or
-        cancellation propagates to the calling task.
+        Setup waits up to 10 seconds for the first ConnectionDetails frame.
+        Failures emit recoverConnectionError and raise the original exception.
+        Caller cancellation propagates, and a discarded setup closes its socket.
         """
-        error_event = WebSocketEvents.recoverConnectionError
-        if self._recovery_attempt is not None:
-            error = RuntimeError("WebSocket recovery is already in progress")
-            self._report_error_event(error_event, error)
-            raise error
-
-        attempt = self._web_socket, self._session_generation
-        self._recovery_attempt = attempt
-        recovery_token = self._recovery_token
-        try:
-            ws_uri, ws_access_token = await self._get_connection_parameters(error_event)
-            setup = _ConnectionSetup(self, error_event, recovery_token=recovery_token, recovery_attempt=attempt)
-            return await self._delegate_open(ws_uri, ws_access_token, setup)
-        finally:
-            if self._recovery_attempt is attempt:
-                self._recovery_attempt = None
-
-    def _check_recovery_source(self, attempt):
-        if attempt is None:
-            return
-        source, generation = attempt
-        if (
-            self._recovery_attempt is not attempt
-            or self._web_socket is not source
-            or self._session_generation != generation
-        ):
-            raise RuntimeError("WebSocket session changed while recovery was in progress")
+        return await self._run_connection(WebSocketEvents.recoverConnectionError, recover=True)
 
     @property
     def _is_ready(self):

@@ -19,7 +19,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - The SDK requires CPython 3.11 or later. CI tests CPython 3.11 through 3.15.
 - WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
 - The WebSocket client reports receive-handler errors without interrupting other handlers and clears its ready state when the receive loop ends.
-- WebSocket setup waits up to 10 seconds for the initial `ConnectionDetails` frame and closes the newly opened socket if setup times out, fails, or is cancelled.
+- Each WebSocket client owns one connection. Setup waits up to 10 seconds for the initial `ConnectionDetails` frame, and close invalidates any pending setup.
 - Initial WebSocket connections and recovery fetch their tokens off the event loop. SDK callbacks, including OAuth refresh callbacks, still run on that loop.
   Cancelling a setup stops that connection attempt. A shared OAuth refresh can still finish for the current login.
 - WebSocket recovery uses the saved connection token, keeps confirmed subscriptions when RingCentral restores the session, and reports interrupted requests with unknown outcomes through their subscription error events.
@@ -112,6 +112,17 @@ decide whether a retry is safe for that operation.
 
 Please refer to [demo_subscription.py](./ringcentral/demos/demo_subscription.py)
 
+Use a separate `sdk.create_web_socket_client()` for each simultaneous connection.
+Each client rejects another setup while it has a ready connection, an ongoing
+setup, or a socket to close. To reuse that client, await `close_connection()`
+before starting another setup. Close is safe to call during setup or after an
+earlier close. The receive loop and JSON heartbeat belong to their socket.
+
+The SDK uses its own setup path for `create_new_connection()` and
+`recover_connection()`. Applications with their own WebSocket URI and access
+token can call `open_connection()` directly. If a subclass overrides
+`open_connection()`, applications invoke that override with a direct call.
+
 Each call to `send_message()` or `create_subscription()` waits up to 10 seconds
 for the connection to become ready. On expiry, the SDK emits `connectionNotReady`
 and raises `TimeoutError` before sending anything. Once ready, the SDK attempts
@@ -124,8 +135,9 @@ reports server confirmation. The corresponding `createSubscriptionError`,
 `updateSubscriptionError`, or `removeSubscriptionError` event reports failure. Register your
 event handlers before submitting the request.
 
-After a disconnect, call `recover_connection()` to try to restore the previous
-session. The SDK applies the result before emitting `connectionCreated`.
+After a disconnect or an intentional close, call `recover_connection()` to try
+to restore the previous session. The SDK applies the result before emitting
+`connectionCreated`.
 Successful recovery retains confirmed subscriptions and gives possibly
 transmitted create, update, and remove requests up to 10 seconds for a matching
 confirmation. The SDK never replays those requests. When the outcome remains
