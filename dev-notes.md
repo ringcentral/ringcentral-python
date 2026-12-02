@@ -251,7 +251,30 @@ Sends one high-resolution fax with cover-page text
 reports its ID and final observed status. It passes only when RingCentral
 reports `Sent` within five minutes.
 
-The WebSocket subscription demo (`demo_subscription.py`) requires an application with the "WebSocket Subscriptions" permission.
+### WebSocket demos
+
+Both commands require the JWT credentials above and the WebSocket Subscriptions
+permission. [WebSocket subscription setup](https://developers.ringcentral.com/guide/notifications/websockets/subscribing)
+
+```sh
+uv run --locked python ringcentral/demos/demo_web_socket.py
+```
+
+Reads the authenticated extension over WebSocket with the ReadAccounts scope.
+Passes after a matching HTTP 200 reply containing an extension ID and socket
+closure. [Account scopes](https://developers.ringcentral.com/guide/account)
+
+```sh
+uv run --locked python ringcentral/demos/demo_subscription.py
+```
+
+Requires ReadMessages and InternalMessages. [App scopes](https://developers.ringcentral.com/guide/basics/permissions)
+Creates one temporary Message Store subscription. Sends one company pager with
+the text `Python SDK WebSocket subscription demo` from the authenticated
+extension to itself. The pager triggers the notification and stays in the
+Message Store. Passes after the notification contains the exact pager ID,
+RingCentral confirms subscription removal, and the socket closes. The demo
+waits at most 60 seconds for the matching notification.
 
 
 ## Release
