@@ -1,7 +1,6 @@
 import asyncio
 import re
 import sys
-from urllib.parse import urlsplit
 
 from ringcentral.websocket.events import WebSocketEvents
 
@@ -39,13 +38,17 @@ async def wait_for_pager(notifications, subscription_id, account_id, owner_id, p
             header, payload = await notifications.get()
             if header.get("type") != "ServerNotification" or str(payload.get("subscriptionId")) != subscription_id:
                 continue
-            route = MESSAGE_STORE_PATH.fullmatch(urlsplit(payload.get("event", "")).path)
+            event = payload.get("event")
+            if not isinstance(event, str):
+                continue
+            route = MESSAGE_STORE_PATH.fullmatch(event)
             if route is None or route[2] not in ("~", owner_id):
                 continue
             if account_id != "~" and route[1] not in ("~", account_id):
                 continue
             for change in payload.get("body", {}).get("changes", []):
-                if change.get("type") == "Pager" and pager_id in map(str, change.get("newMessageIds", [])):
+                ids = change.get("newMessageIds")
+                if change.get("type") == "Pager" and isinstance(ids, list) and pager_id in map(str, ids):
                     return
 
 
@@ -81,7 +84,7 @@ async def main():
             event_filters = confirmation.get("eventFilters", [MESSAGE_STORE])
             route = None
             if isinstance(event_filters, list) and len(event_filters) == 1 and isinstance(event_filters[0], str):
-                route = MESSAGE_STORE_PATH.fullmatch(urlsplit(event_filters[0]).path)
+                route = MESSAGE_STORE_PATH.fullmatch(event_filters[0])
             if route is None or route[2] not in ("~", owner_id):
                 raise DemoError("Subscription confirmation did not match the Message Store filter.")
             print("Subscription creation confirmed.")
