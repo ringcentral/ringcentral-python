@@ -87,12 +87,21 @@ async def connected_demo(client):
             await receive
             raise DemoError("WebSocket closed before cleanup.")
     finally:
+        # The SDK can defer cancellation while waiting for the transport to close.
+        close = asyncio.create_task(client.close_connection())
         try:
             async with demo_deadline("WebSocket socket closure", 15):
-                await client.close_connection()
+                await asyncio.wait((close,))
+                close.result()
         except Exception as error:
             errors.append(f"Socket closure failed ({failure_summary(error)})")
             receive.cancel()
+        finally:
+            if not close.done():
+                close.cancel()
+            elif not close.cancelled():
+                # Observe a close failure that became ready at the deadline.
+                close.exception()
         try:
             async with demo_deadline("WebSocket receive task shutdown", 15):
                 await asyncio.wait((receive,))
