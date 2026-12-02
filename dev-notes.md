@@ -213,11 +213,43 @@ A pass prints the upload status and greeting ID. The upload uses `apply=false`,
 so the new greeting stays unassigned and the active greeting stays in use.
 See [RingCentral's migration guidance](https://developers.ringcentral.com/guide/voice/call-routing/user-call-handling/migration-guide#section-create-custom-user-greetings).
 
-Run a demo file like this:
+### SMS, MMS, and fax
 
+Set `RINGCENTRAL_RECEIVER` to the test destination in `.env`. These demos use
+values from `.env` first and use exported environment variables for keys absent
+from the file. For SMS and MMS, set `RINGCENTRAL_SENDER` to a number on the test
+account that supports the message type and use an app with the `SMS` scope.
+MMS also requires the sender number's `MmsSender` feature. [Messaging requirements](https://developers.ringcentral.com/guide/messaging/sms/sms-requirements)
+
+Fax uses the authenticated extension's outbound fax
+settings and requires the `Faxes` scope and `ReadMessages` access for status
+polling. These commands each send one real message and leave its record in the
+account's Message Store. [RingCentral app scopes](https://developers.ringcentral.com/guide/basics/permissions)
+
+```sh
+uv run --locked python ringcentral/demos/demo_sms.py
 ```
+
+Sends one SMS with the text `SMS message` to `RINGCENTRAL_RECEIVER`.
+
+```sh
+uv run --locked python ringcentral/demos/demo_mms.py
+```
+
+Sends one MMS with the text `MMS from Python` and the bundled
+`demo-message.png` to `RINGCENTRAL_RECEIVER`. SMS and MMS pass when RingCentral
+accepts the send and print the message ID and returned status. Carrier delivery
+can follow later.
+
+```sh
 uv run --locked python ringcentral/demos/demo_fax.py
 ```
+
+Sends one high-resolution fax with cover-page text
+`This is a demo Fax page from Python` and the bundled `demo-message.png` to
+`RINGCENTRAL_RECEIVER`. The demo reads the fax's Message Store record and
+reports its ID and final observed status. It passes only when RingCentral
+reports `Sent` within five minutes.
 
 The WebSocket subscription demo (`demo_subscription.py`) requires an application with the "WebSocket Subscriptions" permission.
 

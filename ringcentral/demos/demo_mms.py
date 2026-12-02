@@ -1,33 +1,20 @@
-import ssl
-import certifi
-import urllib.request
-from dotenv import dotenv_values
-from ringcentral import SDK
+from ringcentral.demos._messaging import demo_png, load_settings, login, report_accepted_message, run_demo
 
-env = dotenv_values(".env")
 
 def main():
-    sdk = SDK(env['RINGCENTRAL_CLIENT_ID'], env['RINGCENTRAL_CLIENT_SECRET'], env['RINGCENTRAL_SERVER_URL'])
-    platform = sdk.platform()
-    platform.login(jwt = env['RINGCENTRAL_JWT_TOKEN'])
-
+    settings = load_settings("RINGCENTRAL_SENDER", "RINGCENTRAL_RECEIVER")
+    sdk = login(settings)
     builder = sdk.create_multipart_builder()
     builder.set_body({
-        'from': {'phoneNumber': env['RINGCENTRAL_SENDER']},
-        'to': [{'phoneNumber': env['RINGCENTRAL_RECEIVER']}],
-        'text': 'MMS from Python'  # this is optional
+        "from": {"phoneNumber": settings["RINGCENTRAL_SENDER"]},
+        "to": [{"phoneNumber": settings["RINGCENTRAL_RECEIVER"]}],
+        "text": "MMS from Python",
     })
-    attachment = (
-        'test.png',
-        urllib.request.urlopen('https://developers.ringcentral.com/assets/images/ico_case_crm.png', 
-                               context=ssl.create_default_context(cafile=certifi.where())).read(),
-        'image/png'
-    )
-    builder.add(attachment)
+    builder.add(demo_png())
 
-    request = builder.request('/account/~/extension/~/sms')
-    response = platform.send_request(request)
-    print('Sent MMS: ' + response.json().uri)
+    response = sdk.platform().send_request(builder.request("/account/~/extension/~/sms"))
+    report_accepted_message("MMS", response)
 
-if __name__ == '__main__':
-    main()
+
+if __name__ == "__main__":
+    run_demo("MMS", main)
