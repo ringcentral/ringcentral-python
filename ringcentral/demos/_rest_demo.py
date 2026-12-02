@@ -22,7 +22,7 @@ def failure_detail(error):
 
 
 def run_demo(check):
-    load_dotenv()
+    load_dotenv(override=True)
     names = ("RINGCENTRAL_CLIENT_ID", "RINGCENTRAL_CLIENT_SECRET", "RINGCENTRAL_SERVER_URL", "RINGCENTRAL_JWT_TOKEN")
     missing = [name for name in names if not os.getenv(name)]
     if missing:

@@ -2,7 +2,9 @@ from concurrent.futures import Future
 from threading import Thread
 from time import monotonic, sleep
 
-from ringcentral.demos._messaging import DemoError, demo_png, load_settings, login, report_accepted_message, run_demo
+from ringcentral.demos._messaging import (
+    DemoError, demo_png, failure_detail, load_settings, login, report_accepted_message, run_demo,
+)
 
 
 FAX_TIMEOUT = 5 * 60
@@ -17,13 +19,28 @@ def remaining_time(deadline):
     return remaining
 
 
-def read_status(platform, url, deadline):
+def read_status(platform, url, message_id, deadline):
     result = Future()
 
     def read():
         try:
             remaining_time(deadline)
-            result.set_result(platform.get(url).json_dict().get("messageStatus"))
+            response = platform.get(url)
+            http_status = response.response().status_code
+            if not 200 <= http_status < 300:
+                raise DemoError(f"HTTP {http_status}")
+            try:
+                message = response.json_dict()
+            except Exception:
+                raise DemoError(f"Could not read a JSON status response (HTTP {http_status})") from None
+            if not isinstance(message, dict):
+                raise DemoError("Expected a JSON message object")
+            if str(message.get("id")) != str(message_id):
+                raise DemoError("The status response did not identify the submitted message")
+            status = message.get("messageStatus")
+            if not isinstance(status, str) or not status:
+                raise DemoError("The status response did not include a message status")
+            result.set_result(status)
         except Exception as error:
             result.set_exception(error)
 
@@ -47,7 +64,15 @@ def wait_until_sent(platform, message_id, status, deadline):
                 delay = min(delay, remaining - FINAL_POLL_BUDGET)
             sleep(delay)
             remaining_time(deadline)
-            status = read_status(platform, url, deadline)
+            try:
+                status = read_status(platform, url, message_id, deadline)
+            except TimeoutError:
+                raise
+            except Exception as error:
+                raise DemoError(
+                    f"Message ID {message_id}, last observed status {status or 'not returned'}. "
+                    f"Status check failed ({failure_detail(error)})."
+                ) from None
     except TimeoutError:
         raise DemoError(
             f"Message ID {message_id} reached the five-minute limit. "

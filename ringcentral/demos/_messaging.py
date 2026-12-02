@@ -54,14 +54,18 @@ def report_accepted_message(name, response):
     return message
 
 
+def failure_detail(error):
+    if isinstance(error, DemoError):
+        return str(error)
+    if isinstance(error, ApiException):
+        api_response = error.api_response()
+        response = api_response.response() if api_response is not None else None
+        return f"HTTP {response.status_code}" if response is not None else "HTTP request failed"
+    return type(error).__name__
+
+
 def run_demo(name, main):
     try:
         main()
-    except DemoError as error:
-        raise SystemExit(f"{name} failed: {error}") from None
-    except ApiException as error:
-        response = error.api_response().response()
-        reason = f"HTTP {response.status_code}" if response is not None else "HTTP request failed"
-        raise SystemExit(f"{name} failed: {reason}") from None
     except Exception as error:
-        raise SystemExit(f"{name} failed: {type(error).__name__}") from None
+        raise SystemExit(f"{name} failed: {failure_detail(error)}") from None

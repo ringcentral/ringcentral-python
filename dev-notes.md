@@ -165,7 +165,9 @@ uv run --locked python -m api_test.auth_code_smoke
 
 Copy `.env.sample` to `.env`.
 
-Edit `.env` to specify credentials. Live demos read credentials from this local environment file created from the existing sample.
+Edit `.env` to specify credentials. Values in `.env` take precedence over
+exported environment variables. To use shell exports, leave those keys out of
+`.env`.
 
 ### HTTP, video bridge, and greeting demos
 
@@ -215,10 +217,9 @@ See [RingCentral's migration guidance](https://developers.ringcentral.com/guide/
 
 ### SMS, MMS, and fax
 
-Set `RINGCENTRAL_RECEIVER` to the test destination in `.env`. These demos use
-values from `.env` first and use exported environment variables for keys absent
-from the file. For SMS and MMS, set `RINGCENTRAL_SENDER` to a number on the test
-account that supports the message type and use an app with the `SMS` scope.
+Set `RINGCENTRAL_RECEIVER` to the test destination in `.env`. For SMS and MMS,
+set `RINGCENTRAL_SENDER` to a number on the test account that supports the
+message type and use an app with the `SMS` scope.
 MMS also requires the sender number's `MmsSender` feature. [Messaging requirements](https://developers.ringcentral.com/guide/messaging/sms/sms-requirements)
 
 Fax uses the authenticated extension's outbound fax

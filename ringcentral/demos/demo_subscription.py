@@ -10,7 +10,7 @@ from ringcentral.demos._websocket_demo import (
 )
 
 MESSAGE_STORE = "/restapi/v1.0/account/~/extension/~/message-store"
-MESSAGE_STORE_PATH = re.compile("([^/]+)".join(map(re.escape, MESSAGE_STORE.split("~"))))
+MESSAGE_STORE_PATH = re.compile(r"(~|[0-9]+)".join(map(re.escape, MESSAGE_STORE.split("~"))))
 PAGER_TEXT = "Python SDK WebSocket subscription demo"
 
 
@@ -78,8 +78,10 @@ async def main():
             subscription_id = confirmation.get("id")
             if not subscription_id:
                 raise DemoError("Subscription creation confirmation did not include an ID.")
-            [event_filter] = confirmation.get("eventFilters") or [MESSAGE_STORE]
-            route = MESSAGE_STORE_PATH.fullmatch(urlsplit(event_filter).path)
+            event_filters = confirmation.get("eventFilters", [MESSAGE_STORE])
+            route = None
+            if isinstance(event_filters, list) and len(event_filters) == 1 and isinstance(event_filters[0], str):
+                route = MESSAGE_STORE_PATH.fullmatch(urlsplit(event_filters[0]).path)
             if route is None or route[2] not in ("~", owner_id):
                 raise DemoError("Subscription confirmation did not match the Message Store filter.")
             print("Subscription creation confirmed.")
