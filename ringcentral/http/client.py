@@ -1,17 +1,25 @@
 #!/usr/bin/env python
 # encoding: utf-8
 import json
-import urllib
+from urllib.parse import urlencode
+
 import requests
+from requests.structures import CaseInsensitiveDict
 
 from .api_response import ApiResponse
 from .api_exception import ApiException
-from ..core import urlencode, iterator
+
+
+DEFAULT_CONNECT_TIMEOUT = 5
+DEFAULT_READ_TIMEOUT = 30
 
 
 class Client:
-    def __init__(self):
-        pass
+    def __init__(self, *, connect_timeout=DEFAULT_CONNECT_TIMEOUT, read_timeout=DEFAULT_READ_TIMEOUT):
+        self._timeout = (
+            DEFAULT_CONNECT_TIMEOUT if connect_timeout is None else connect_timeout,
+            DEFAULT_READ_TIMEOUT if read_timeout is None else read_timeout,
+        )
 
     def send(self, request):
         """
@@ -24,7 +32,7 @@ class Client:
                 obj: The HTTP response object.
 
             Raises:
-                ApiException: If an error occurs during the request or response handling.
+                ApiException: On a timeout or other request handling failure.
         """
         response = None
 
@@ -51,7 +59,7 @@ class Client:
 
         try:
             session = requests.sessions.Session()
-            response = session.send(request)
+            response = session.send(request, timeout=self._timeout)
             session.close()
 
             return ApiResponse(request, response)
@@ -68,49 +76,28 @@ class Client:
             Args:
                 method (str): The HTTP method (e.g., GET, POST).
                 url (str): The URL for the request.
-                query_params (dict, optional): Dictionary containing query parameters.
+                query_params (dict, optional): Query values to encode and append to the URL.
+                    List values produce repeated parameters.
                 body (dict, optional): Request body data.
-                headers (dict, optional): Request headers.
+                headers (dict, optional): Request headers, matched case-insensitively.
+                    The caller's dictionary is left intact. Content-Type defaults to application/json.
 
             Returns:
                 requests.Request: The HTTP request object.
 
             """
-        if query_params:
-            if type(query_params) is dict:
-                query = ""
-                for key, value in  iter(query_params.items()):
-                    if type(value) is list:
-                        for k in value:
-                            query += ("%s=%s&" % (key, k))
-                    else:
-                        query += ("%s=%s&" % (key, value))
-                query = query[:-1]
-            else:
-                query = urlencode(query_params)
-            if query:
-                url = url + ('&' if url.find('?') > 0 else '?') + query
+        query = urlencode(query_params, doseq=True) if query_params else ''
+        if query:
+            base_url, fragment_separator, fragment = url.partition('#')
+            query_separator = '&' if '?' in base_url else '?'
+            url = f'{base_url}{query_separator}{query}{fragment_separator}{fragment}'
 
-        content_type = None
+        headers = CaseInsensitiveDict(headers)
+        content_type = headers.setdefault('Content-Type', 'application/json').lower()
 
-        if headers is None:
-            headers = {}
-
-        it = iterator(headers)
-
-        for key, value in it:
-            if key.lower().find('content-type') >= 0:
-                content_type = value
-            if key.lower().find('accept') >= 0:
-                headers['Accept'] = value
-
-        if content_type is None:
-            content_type = 'application/json'
-            headers['Content-Type'] = content_type
-
-        if content_type.lower().find('application/json') >= 0:
+        if 'application/json' in content_type:
             body = json.dumps(body) if body else None
-        elif content_type.lower().find('application/x-www-form-urlencoded') >= 0:
+        elif 'application/x-www-form-urlencoded' in content_type:
             body = urlencode(body) if body else None
 
         return requests.Request(method, url, headers=headers, data=body)

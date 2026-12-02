@@ -1,49 +1,105 @@
-import os,time,ssl
-from dotenv import load_dotenv
-import certifi
-import urllib.request
-import sys
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))  # Add the project root to sys.path
-from ringcentral import SDK
+from concurrent.futures import Future
+from threading import Thread
+from time import monotonic, sleep
 
-load_dotenv()
+from ringcentral.demos._messaging import (
+    DemoError, demo_png, failure_detail, load_settings, login, report_accepted_message, run_demo,
+)
 
-# Send a high resolution fax message to a recipient number
-def send_fax():
-    builder = rcsdk.create_multipart_builder()
+
+FAX_TIMEOUT = 5 * 60
+POLL_INTERVAL = 10
+FINAL_POLL_BUDGET = 2
+
+
+def remaining_time(deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def read_status(platform, url, message_id, deadline):
+    result = Future()
+
+    def read():
+        try:
+            remaining_time(deadline)
+            response = platform.get(url)
+            http_status = response.response().status_code
+            if not 200 <= http_status < 300:
+                raise DemoError(f"HTTP {http_status}")
+            try:
+                message = response.json_dict()
+            except Exception:
+                raise DemoError(f"Could not read a JSON status response (HTTP {http_status})") from None
+            if not isinstance(message, dict):
+                raise DemoError("Expected a JSON message object")
+            if str(message.get("id")) != str(message_id):
+                raise DemoError("The status response did not identify the submitted message")
+            status = message.get("messageStatus")
+            if not isinstance(status, str) or not status:
+                raise DemoError("The status response did not include a message status")
+            result.set_result(status)
+        except Exception as error:
+            result.set_exception(error)
+
+    # HTTP read timeouts measure inactivity. Enforce the wall-clock deadline
+    # without waiting for an in-flight status read at process exit.
+    Thread(target=read, daemon=True).start()
+    return result.result(timeout=remaining_time(deadline))
+
+
+def wait_until_sent(platform, message_id, status, deadline):
+    url = f"/restapi/v1.0/account/~/extension/~/message-store/{message_id}"
+    try:
+        while True:
+            remaining = remaining_time(deadline)
+            if status == "Sent":
+                return
+            if status != "Queued":
+                raise DemoError(f"Message ID {message_id}, final status {status or 'not returned'}")
+            delay = min(POLL_INTERVAL, remaining)
+            if remaining > FINAL_POLL_BUDGET:
+                delay = min(delay, remaining - FINAL_POLL_BUDGET)
+            sleep(delay)
+            remaining_time(deadline)
+            try:
+                status = read_status(platform, url, message_id, deadline)
+            except TimeoutError:
+                raise
+            except Exception as error:
+                raise DemoError(
+                    f"Message ID {message_id}, last observed status {status or 'not returned'}. "
+                    f"Status check failed ({failure_detail(error)})."
+                ) from None
+    except TimeoutError:
+        raise DemoError(
+            f"Message ID {message_id} reached the five-minute limit. "
+            f"Last observed status {status or 'not returned'}."
+        ) from None
+
+
+def main():
+    settings = load_settings("RINGCENTRAL_RECEIVER")
+    sdk = login(settings)
+    platform = sdk.platform()
+    builder = sdk.create_multipart_builder()
     builder.set_body({
-        'to': [{ 'phoneNumber': os.environ.get('RINGCENTRAL_RECEIVER') }],
-        'faxResolution': "High",
-        'coverPageText': "This is a demo Fax page from Python"
+        "to": [{"phoneNumber": settings["RINGCENTRAL_RECEIVER"]}],
+        "faxResolution": "High",
+        "coverPageText": "This is a demo Fax page from Python",
     })
-    attachment = (
-        'test.png',
-        urllib.request.urlopen('https://www.baidu.com/img/PCtm_d9c8750bed0b3c7d089fa7d55720d6cf.png', 
-                            context=ssl.create_default_context(cafile=certifi.where())).read(),
-        'image/png'
-    ) 
-    builder.add(attachment)
-    request = builder.request('/restapi/v1.0/account/~/extension/~/fax')
-    resp = platform.send_request(request)
-    jsonObj = resp.json()
-    print ("Fax sent. Message id: " + str(jsonObj.id))
-    check_fax_message_status(jsonObj.id)
+    builder.add(demo_png())
 
-# Check the sending message status until it's no longer in the queued status
-def check_fax_message_status(messageId):
-    endpoint = "/restapi/v1.0/account/~/extension/~/message-store/" + str(messageId)
-    resp = platform.get(endpoint)
-    jsonObj = resp.json()
-    print ("Message status: " + jsonObj.messageStatus)
-    if jsonObj.messageStatus == "Queued":
-        time.sleep(10)
-        check_fax_message_status(jsonObj.id)
+    response = platform.send_request(builder.request("/restapi/v1.0/account/~/extension/~/fax"))
+    deadline = monotonic() + FAX_TIMEOUT
+    message = report_accepted_message("Fax", response)
+    message_id = message["id"]
+    status = message.get("messageStatus")
+    wait_until_sent(platform, message_id, status, deadline)
+    print(f"Fax complete. Message ID {message_id}, status Sent.")
 
-# Instantiate the SDK and get the platform instance
-rcsdk = SDK(os.environ.get('RINGCENTRAL_CLIENT_ID'),
-             os.environ.get('RINGCENTRAL_CLIENT_SECRET'),
-             os.environ.get('RINGCENTRAL_SERVER_URL') )
-platform = rcsdk.platform()
-platform.login(jwt=os.environ.get('RINGCENTRAL_JWT_TOKEN'))
 
-send_fax()
+if __name__ == "__main__":
+    run_demo("Fax", main)

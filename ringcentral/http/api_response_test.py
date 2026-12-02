@@ -1,7 +1,6 @@
 import unittest
 
 from ..test import TestCase
-from ..core import is_third
 from .api_response import ApiResponse
 from requests import Response
 
@@ -108,11 +107,8 @@ class TestApiResponse(TestCase):
 def create_response(body, status, headers=None):
     res = Response()
     res.headers = headers
-    if is_third():
-        res._content = bytes(body, 'utf8')
-        res.encoding = 'utf8'
-    else:
-        res._content = body
+    res._content = bytes(body, 'utf8')
+    res.encoding = 'utf8'
     res.status_code = status
     return res
 

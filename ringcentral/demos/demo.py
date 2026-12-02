@@ -1,34 +1,31 @@
-from __future__ import print_function
-from dotenv import dotenv_values
-from ringcentral.http.api_exception import ApiException
-from ringcentral import SDK
+"""Check the current extension and both parts of its batch presence response."""
+
+from ringcentral.demos._rest_demo import DemoFailure, run_demo
 
 
-env = dotenv_values(".env")
-def main():
-    sdk = SDK(env['RINGCENTRAL_CLIENT_ID'], env['RINGCENTRAL_CLIENT_SECRET'], env['RINGCENTRAL_SERVER_URL'])
+def main(sdk):
     platform = sdk.platform()
-    platform.login(jwt = env['RINGCENTRAL_JWT_TOKEN'])
+    response = platform.get("/account/~/extension/~")
+    status = response.response().status_code
+    extension_id = response.json_dict().get("id")
+    if not 200 <= status < 300 or not extension_id:
+        raise DemoFailure(f"Expected a successful extension lookup with an ID (received HTTP {status}).")
+    print(f"Extension {extension_id}: HTTP {status}.")
 
-    # Simple GET
-    response = platform.get('/account/~/extension/~')
-    user = response.json()
-    user_id = str(user.id)
-    print('User loaded ' + user.name + ' (' + user_id + ')')
-    print('Headers ' + str(response.response().headers))
-
-    print(type(response.response()._content))
-
-    # Multipart response
+    response = platform.get(f"/account/~/extension/{extension_id},{extension_id}/presence")
+    batch_status = response.response().status_code
     try:
-        multipart_response = platform.get('/account/~/extension/' + user_id + ',' + user_id + '/presence').multipart()
-        print('Multipart 1\n' + str(multipart_response[0].json_dict()))
-        print('Multipart 2\n' + str(multipart_response[1].json_dict()))
-    except ApiException as e:
-        print('Cannot load multipart')
-        print('URL ' + e.api_response().request().url)
-        print('Response' + str(e.api_response().json()))
+        parts = response.multipart()
+    except Exception:
+        raise DemoFailure(f"Could not parse multipart presence response (HTTP {batch_status}).") from None
+    if len(parts) != 2:
+        raise DemoFailure(f"Multipart presence returned {len(parts)} parts after HTTP {batch_status}; expected two.")
+    first, second = (part.response().status_code for part in parts)
+    result = f"Multipart presence: HTTP {first} and {second} (batch HTTP {batch_status})."
+    if not all(200 <= status < 300 for status in (batch_status, first, second)):
+        raise DemoFailure(result)
+    print(result)
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    run_demo(main)

@@ -6,7 +6,6 @@ class MultipartBuilder:
     def __init__(self, platform):
         self._body = None
         self._contents = []
-        self._boundary = ''
         self._multipart_mixed = False
         self._platform = platform
 

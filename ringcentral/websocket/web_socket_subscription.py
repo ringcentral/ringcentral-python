@@ -1,78 +1,125 @@
 #!/usr/bin/env python
 # encoding: utf-8
-import uuid
+import asyncio
 import json
+import uuid
+from dataclasses import dataclass, field
+
 from .events import WebSocketEvents
-from observable import Observable
+from .._observable import Observable
 
 # _subscription format example: https://git.ringcentral.com/platform/wsg/-/blob/master/RingCentral_WebSocket_API.md#step-4-subscribing-to-rc-events
 
 
+_RECOVERY_CONFIRMATION_TIMEOUT = 10
+_OPERATION_ERROR_EVENTS = {
+    "creation": WebSocketEvents.createSubscriptionError,
+    "update": WebSocketEvents.updateSubscriptionError,
+    "removal": WebSocketEvents.removeSubscriptionError,
+}
+
+
+@dataclass
+class _PendingOperation:
+    kind: str
+    filters: list | None = None
+    message_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    write_started: bool = False
+    confirmation_loop: asyncio.AbstractEventLoop | None = None
+    confirmation_timer: asyncio.TimerHandle | None = None
+
+
 class WebSocketSubscription(Observable):
+    """The managed subscription supplied by a client through subscriptionCreated."""
+
     def __init__(self, web_socket_client):
         Observable.__init__(self)
         self._web_socket_client = web_socket_client
         self._event_filters = []
         self._subscription = None
-        self._pending_creation_message_id = None
-        self._pending_update_message_id = None
-        self._pending_update_filters = None
-        self._pending_removal_message_id = None
-        self._receive_message_listener_attached = False
+        self._pending_operation = None
 
     def _operation_pending(self):
-        return (
-            self._pending_creation_message_id is not None
-            or self._pending_update_message_id is not None
-            or self._pending_removal_message_id is not None
-        )
+        return self._pending_operation is not None
 
-    def on_message(self, message):
+    def _clear_pending(self):
+        operation = self._pending_operation
+        self._pending_operation = None
+        if operation is not None and operation.confirmation_timer is not None:
+            operation.confirmation_timer.cancel()
+
+    def _start_write(self, operation):
+        if self._pending_operation is not operation:
+            raise RuntimeError("WebSocket session changed before the subscription request could be sent")
+        operation.write_started = True
+
+    async def _send_operation(self, operation, request):
+        self._pending_operation = operation
+        try:
+            await self._web_socket_client._send_subscription_message(
+                self, request, before_send=lambda: self._start_write(operation)
+            )
+        except (Exception, asyncio.CancelledError):
+            if self._pending_operation is operation and not operation.write_started:
+                self._clear_pending()
+            raise
+
+    def _reconcile_after_recovery(self):
+        operation = self._pending_operation
+        if operation is None or not operation.write_started:
+            return
+
+        loop = asyncio.get_running_loop()
+        delay = _RECOVERY_CONFIRMATION_TIMEOUT
+        if operation.confirmation_timer is not None:
+            if operation.confirmation_loop is loop:
+                return
+            delay = max(0, operation.confirmation_timer.when() - operation.confirmation_loop.time())
+            operation.confirmation_timer.cancel()
+
+        operation.confirmation_loop = loop
+        operation.confirmation_timer = loop.call_later(delay, self._report_unknown_outcome, operation)
+
+    def _report_unknown_outcome(self, operation):
+        if self._pending_operation is not operation:
+            return
+        self._clear_pending()
+        error = TimeoutError(f"WebSocket subscription {operation.kind} outcome is unknown after recovery")
+        self._web_socket_client.trigger(_OPERATION_ERROR_EVENTS[operation.kind], error)
+
+    def _process_message(self, message):
+        operation = self._pending_operation
+        if self._subscription is None and operation is None:
+            return
+
         message_json = json.loads(message)
-        if(
-            self._pending_creation_message_id is not None
-            and message_json[0].get('type') == 'ClientRequest'
-            and message_json[0].get('messageId') == self._pending_creation_message_id
+        header = message_json[0]
+        if (
+            operation is not None
+            and header.get("messageId") == operation.message_id
+            and (operation.kind != "creation" or header.get("type") == "ClientRequest")
         ):
-            status = message_json[0].get('status', 0)
-            self._pending_creation_message_id = None
-            if 200 <= status < 300:
-                self.set_subscription(message_json)
-                self._web_socket_client.trigger(WebSocketEvents.subscriptionCreated, self)
-            else:
-                error = Exception(f"WebSocket subscription creation failed with status {status}")
-                self._web_socket_client.trigger(WebSocketEvents.createSubscriptionError, error)
-        elif(
-            self._pending_update_message_id is not None
-            and message_json[0].get('messageId') == self._pending_update_message_id
-        ):
-            status = message_json[0].get('status', 0)
-            proposed_filters = self._pending_update_filters
-            self._pending_update_message_id = None
-            self._pending_update_filters = None
-            if 200 <= status < 300:
-                self.set_subscription(message_json)
-                self.set_events(proposed_filters)
-                self._web_socket_client.trigger(WebSocketEvents.subscriptionUpdated, self)
-            else:
-                error = Exception(f"WebSocket subscription update failed with status {status}")
-                self._web_socket_client.trigger(WebSocketEvents.updateSubscriptionError, error)
-        elif(
-            self._pending_removal_message_id is not None
-            and message_json[0].get('messageId') == self._pending_removal_message_id
-        ):
-            status = message_json[0].get('status', 0)
-            self._pending_removal_message_id = None
-            if 200 <= status < 300:
-                if self._receive_message_listener_attached:
-                    self._web_socket_client.off(WebSocketEvents.receiveMessage, self.on_message)
-                    self._receive_message_listener_attached = False
+            timer = operation.confirmation_timer
+            if timer is not None and asyncio.get_running_loop().time() >= timer.when():
+                self._report_unknown_outcome(operation)
+                return
+
+            self._clear_pending()
+            status = header.get("status", 0)
+            if not 200 <= status < 300:
+                error = Exception(f"WebSocket subscription {operation.kind} failed with status {status}")
+                self._web_socket_client.trigger(_OPERATION_ERROR_EVENTS[operation.kind], error)
+            elif operation.kind == "removal":
                 self.reset()
                 self._web_socket_client.trigger(WebSocketEvents.subscriptionRemoved)
             else:
-                error = Exception(f"WebSocket subscription removal failed with status {status}")
-                self._web_socket_client.trigger(WebSocketEvents.removeSubscriptionError, error)
-        elif message_json[0].get('type') == 'ServerNotification':
+                self.set_subscription(message_json)
+                if operation.kind == "update":
+                    self.set_events(operation.filters)
+                    self._web_socket_client.trigger(WebSocketEvents.subscriptionUpdated, self)
+                else:
+                    self._web_socket_client.trigger(WebSocketEvents.subscriptionCreated, self)
+        elif header.get("type") == "ServerNotification":
             self._web_socket_client.trigger(WebSocketEvents.receiveSubscriptionNotification, message_json)
 
     async def register(self, events=None):
@@ -89,8 +136,16 @@ class WebSocketSubscription(Observable):
         self._event_filters = events
 
     async def subscribe(self, events=None):
-        if self._pending_creation_message_id is not None:
-            raise Exception("Subscription creation is already in progress")
+        if self._subscription is not None:
+            raise Exception(
+                "A WebSocket subscription already exists; use update_subscription() "
+                "to change its events or remove_subscription() before creating another"
+            )
+        if self._operation_pending():
+            raise Exception(
+                "WebSocket subscription creation is already in progress; wait for "
+                "subscriptionCreated or createSubscriptionError before retrying"
+            )
 
         if events:
             self.set_events(events)
@@ -98,36 +153,20 @@ class WebSocketSubscription(Observable):
         if not self._event_filters or len(self._event_filters) == 0:
             raise Exception("Events are undefined")
 
-        newly_attached = False
-        try:
-            messageId = str(uuid.uuid4())
-            self._pending_creation_message_id = messageId
-            requestBodyJson = [
-                {
-                    "type": "ClientRequest",
-                    "messageId": messageId,
-                    "method": "POST",
-                    "path": "/restapi/v1.0/subscription/",
-                },
-                {
-                    "eventFilters": self._event_filters,
-                    "deliveryMode": {"transportType": "WebSocket"},
-                },
-            ]
-            if not self._receive_message_listener_attached:
-                self._web_socket_client.on(WebSocketEvents.receiveMessage, self.on_message)
-                self._receive_message_listener_attached = True
-                newly_attached = True
-            await self._web_socket_client.send_message(requestBodyJson)
-
-        except Exception as e:
-            self._pending_creation_message_id = None
-            if newly_attached:
-                self._web_socket_client.off(WebSocketEvents.receiveMessage, self.on_message)
-                self._receive_message_listener_attached = False
-            self.reset()
-            print(e)
-            raise
+        operation = _PendingOperation("creation")
+        requestBodyJson = [
+            {
+                "type": "ClientRequest",
+                "messageId": operation.message_id,
+                "method": "POST",
+                "path": "/restapi/v1.0/subscription/",
+            },
+            {
+                "eventFilters": self._event_filters,
+                "deliveryMode": {"transportType": "WebSocket"},
+            },
+        ]
+        await self._send_operation(operation, requestBodyJson)
 
     async def update(self, events=None):
         if self._operation_pending():
@@ -137,30 +176,21 @@ class WebSocketSubscription(Observable):
         if not proposed_filters or len(proposed_filters) == 0:
             raise Exception("Events are undefined")
 
-        try:
-            subscriptionId = self._subscription[1]["id"]
-            messageId = str(uuid.uuid4())
-            self._pending_update_message_id = messageId
-            self._pending_update_filters = proposed_filters
-            requestBodyJson = [
-                {
-                    "type": "ClientRequest",
-                    "messageId": messageId,
-                    "method": "PUT",
-                    "path": f"/restapi/v1.0/subscription/{subscriptionId}",
-                },
-                {
-                    "eventFilters": proposed_filters,
-                    "deliveryMode": {"transportType": "WebSocket"},
-                },
-            ]
-            await self._web_socket_client.send_message(requestBodyJson)
-
-        except Exception as e:
-            self._pending_update_message_id = None
-            self._pending_update_filters = None
-            print(e)
-            raise
+        subscriptionId = self._subscription[1]["id"]
+        operation = _PendingOperation("update", filters=proposed_filters)
+        requestBodyJson = [
+            {
+                "type": "ClientRequest",
+                "messageId": operation.message_id,
+                "method": "PUT",
+                "path": f"/restapi/v1.0/subscription/{subscriptionId}",
+            },
+            {
+                "eventFilters": proposed_filters,
+                "deliveryMode": {"transportType": "WebSocket"},
+            },
+        ]
+        await self._send_operation(operation, requestBodyJson)
 
     async def remove(self):
         if self._operation_pending():
@@ -170,24 +200,17 @@ class WebSocketSubscription(Observable):
         if not subscriptionId:
             raise Exception("Missing subscriptionId")
 
-        try:
-            messageId = str(uuid.uuid4())
-            self._pending_removal_message_id = messageId
-            requestBodyJson = [
-                {
-                    "type": "ClientRequest",
-                    "messageId": messageId,
-                    "method": "DELETE",
-                    "path": f"/restapi/v1.0/subscription/{subscriptionId}",
-                }
-            ]
+        operation = _PendingOperation("removal")
+        requestBodyJson = [
+            {
+                "type": "ClientRequest",
+                "messageId": operation.message_id,
+                "method": "DELETE",
+                "path": f"/restapi/v1.0/subscription/{subscriptionId}",
+            }
+        ]
 
-            await self._web_socket_client.send_message(requestBodyJson)
-
-        except Exception as e:
-            self._pending_removal_message_id = None
-            print(e)
-            raise
+        await self._send_operation(operation, requestBodyJson)
 
     def set_subscription(self, data):
         self._subscription = data
@@ -196,12 +219,10 @@ class WebSocketSubscription(Observable):
         return self._subscription
 
     def reset(self):
+        """Discard the confirmed and pending state for this subscription."""
         self._subscription = None
+        self._clear_pending()
 
     def destroy(self):
         self.reset()
         self.off()
-
-
-if __name__ == "__main__":
-    pass

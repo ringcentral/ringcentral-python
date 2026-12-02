@@ -1,27 +1,24 @@
 # !/usr/bin/env python
 # encoding: utf-8
 import json
-import requests
 from email.feedparser import FeedParser
+from urllib.parse import urlsplit
+
+import requests
+
 from .json_object import *
-from ..core import is_third
+
 
 def get_prepared_request_details(request):
     if request is None:
         return "The request is None."
-    
+
     try:
         method = request.method or "Unknown Method"
-        url = request.url or "Unknown URL"
-        headers = dict(request.headers) if request.headers else {}
-        details = [
-            f"Method: {method}",
-            f"URL: {url}",
-            f"Headers: {headers}"
-        ]
-        return "\n".join(details)
-    except Exception as e:
-        return f"Error generating request details: {str(e)}"
+        path = urlsplit(request.url or "").path or "Unknown Path"
+        return f"Method: {method}\nPath: {path}"
+    except Exception:
+        return "Error generating request details"
 
 
 class ApiResponse:
@@ -116,10 +113,7 @@ class ApiResponse:
 def create_response(payload, status):
     res = requests.Response()
     res.headers = dict(payload)
-    if is_third():
-        res._content = bytes(payload.get_payload(), 'utf8')
-        res.encoding = 'utf8'
-    else:
-        res._content = str(payload.get_payload())
+    res._content = bytes(payload.get_payload(), 'utf8')
+    res.encoding = 'utf8'
     res.status_code = status
     return res

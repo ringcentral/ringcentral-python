@@ -1,55 +1,35 @@
-from ringcentral import SDK
-from dotenv import dotenv_values, find_dotenv
+"""Create and delete a temporary video bridge for the current extension."""
 
-env = dotenv_values(find_dotenv())
+from urllib.parse import quote
 
-def create_delete_bridge(platform):
-    body = {
-        "name": "Weekly Meeting with Sushil",
-        "type": "Instant",
-        "security": {
-            "passwordProtected": True,
-            "password": "Wq123ygs15",
-            "noGuests": False,
-            "sameAccount": False,
-            "e2ee": False
-        },
-        "preferences": {
-            "join": {
-                "audioMuted": False,
-                "videoMuted": False,
-                "waitingRoomRequired": "Nobody",
-                "pstn": {
-                    "promptAnnouncement": True,
-                    "promptParticipants": True
-                }
-            },
-            "playTones": "Off",
-            "musicOnHold": True,
-            "joinBeforeHost": True,
-            "screenSharing": True,
-            "recordingsMode": "User",
-            "transcriptionsMode": "User",
-            "recordings": {
-                "everyoneCanControl": {
-                    "enabled": True
-                },
-                "autoShared": {
-                    "enabled": True
-                }
-            },
-            "allowEveryoneTranscribeMeetings": True
-        }
-    }
-    create_respone = platform.post(url='/rcvideo/v2/account/~/extension/~/bridges', body=body)
-    print("Id = "+create_respone.json().id)
-    print("Meeting Name = "+create_respone.json().name)
-    platform.delete(url="/rcvideo/v2/bridges/" + str(create_respone.json().id))
+from ringcentral.demos._rest_demo import DemoFailure, failure_detail, run_demo
 
-def main():
-    sdk = SDK(env['RINGCENTRAL_CLIENT_ID'], env['RINGCENTRAL_CLIENT_SECRET'], env['RINGCENTRAL_SERVER_URL'])
+
+def main(sdk):
     platform = sdk.platform()
-    platform.login(jwt = env['RINGCENTRAL_JWT_TOKEN'])
-    create_delete_bridge(platform)
-if __name__ == '__main__':
-    main()
+    response = platform.post(
+        "/rcvideo/v2/account/~/extension/~/bridges",
+        body={"name": "Python SDK Live Demo", "type": "Instant"},
+    )
+    status = response.response().status_code
+    bridge_id = response.json_dict().get("id")
+    if not bridge_id:
+        raise DemoFailure(f"Bridge creation returned HTTP {status} without an ID.")
+
+    try:
+        print(f"Bridge {bridge_id} creation: HTTP {status}.")
+        if status != 201:
+            raise DemoFailure("Bridge creation expected HTTP 201.")
+    finally:
+        try:
+            response = platform.delete(f"/rcvideo/v2/bridges/{quote(str(bridge_id), safe='')}")
+        except Exception as error:
+            raise DemoFailure(f"Bridge {bridge_id} cleanup failed ({failure_detail(error)}).") from None
+        status = response.response().status_code
+        if status != 204:
+            raise DemoFailure(f"Bridge {bridge_id} cleanup expected HTTP 204, got HTTP {status}.")
+        print(f"Bridge {bridge_id} deleted: HTTP {status}.")
+
+
+if __name__ == "__main__":
+    run_demo(main)
