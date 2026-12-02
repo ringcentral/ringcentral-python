@@ -1,38 +1,25 @@
-import urllib.request
-from dotenv import dotenv_values
-from ringcentral import SDK
+"""Upload an unassigned voicemail greeting using multipart/mixed."""
 
-env = dotenv_values(".env")
-def main():
-    sdk = SDK(env['RINGCENTRAL_CLIENT_ID'], env['RINGCENTRAL_CLIENT_SECRET'], env['RINGCENTRAL_SERVER_URL'])
-    platform = sdk.platform()
-    platform.login(jwt = env['RINGCENTRAL_JWT_TOKEN'])
+from pathlib import Path
+
+from ringcentral.demos._rest_demo import DemoFailure, run_demo
 
 
-    # Step 1. Get an answering rule ID
-
-    answering_rules = platform.get('/account/~/extension/~/answering-rule').json().records
-    last_answer_rule_id = answering_rules[-1].id
-    print('Answering rule ID: ' + last_answer_rule_id)
-
-    # Step 2. Update greeting audio file
-
-    binary = (
-        'test.mp3',
-        urllib.request.urlopen('https://freesound.org/data/previews/85/85785_14771-lq.mp3').read(),
-        'audio/mpeg'
-    )
+def main(sdk):
+    audio = Path(__file__).with_name("greeting.wav")
     builder = sdk.create_multipart_builder()
-    builder.set_body({
-        'type': 'Voicemail',
-        'answeringRule': { 'id': last_answer_rule_id }
-    })
-    builder.add(binary)
+    builder.set_body({"type": "Voicemail"})
+    builder.add((audio.name, audio.read_bytes(), "audio/wav"), name="binary")
     builder.set_multipart_mixed(True)
-    request = builder.request('/account/~/extension/~/greeting')
-    response = platform.send_request(request)
-    print('Updated greeting audio: ' + response.json().uri)
+
+    request = builder.request("/account/~/extension/~/greeting?apply=false")
+    response = sdk.platform().send_request(request)
+    status = response.response().status_code
+    greeting_id = response.json_dict().get("id")
+    if not 200 <= status < 300 or not greeting_id:
+        raise DemoFailure(f"Expected a successful greeting upload with an ID (received HTTP {status}).")
+    print(f"Unassigned greeting {greeting_id} uploaded: HTTP {status}.")
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    run_demo(main)

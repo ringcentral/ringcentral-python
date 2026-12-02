@@ -167,6 +167,52 @@ Copy `.env.sample` to `.env`.
 
 Edit `.env` to specify credentials. Live demos read credentials from this local environment file created from the existing sample.
 
+### HTTP, video bridge, and greeting demos
+
+Run these commands from the repository root with
+`RINGCENTRAL_SERVER_URL`, `RINGCENTRAL_CLIENT_ID`, `RINGCENTRAL_CLIENT_SECRET`,
+and `RINGCENTRAL_JWT_TOKEN` set in `.env` or exported in the shell.
+Each command exits zero after its checks pass and nonzero on failure.
+
+#### Extension lookup and multipart presence
+
+Use an app with `ReadAccounts` and `ReadPresence`. This demo reads the
+authenticated extension, then requests two presence results in one multipart call.
+
+```sh
+uv run --locked python ringcentral/demos/demo.py
+```
+
+A pass prints the extension ID, the lookup's HTTP status, and two successful
+presence statuses.
+
+#### Temporary video bridge
+
+Use an app with the `Video` scope and an extension that can create RingCentral
+Video meetings. This demo creates one instant bridge named `Python SDK Live Demo`
+for the authenticated extension and deletes that same bridge.
+
+```sh
+uv run --locked python ringcentral/demos/demo_platform.py
+```
+
+A pass prints the bridge ID, HTTP 201 for creation, and HTTP 204 for deletion.
+
+#### Unassigned voicemail greeting
+
+Use an app with the `EditExtensions` scope and an extension that can manage its
+voicemail greetings on an account using the newer call handling features.
+This demo uploads the bundled `greeting.wav` tone once as a voicemail greeting
+for the authenticated extension.
+
+```sh
+uv run --locked python ringcentral/demos/demo_multipart_mixed.py
+```
+
+A pass prints the upload status and greeting ID. The upload uses `apply=false`,
+so the new greeting stays unassigned and the active greeting stays in use.
+See [RingCentral's migration guidance](https://developers.ringcentral.com/guide/voice/call-routing/user-call-handling/migration-guide#section-create-custom-user-greetings).
+
 Run a demo file like this:
 
 ```
