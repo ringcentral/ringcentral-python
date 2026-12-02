@@ -298,7 +298,7 @@ version below, run the release tests, build both artifacts into a fresh director
 and check both artifacts with strict Twine validation and the shared verifier.
 
 ```sh
-release_version=1.0.0
+release_version=1.0.1
 release_commit=$(git rev-parse HEAD) &&
 release_dist=$(mktemp -d) &&
 uv sync --locked --python 3.15 &&
