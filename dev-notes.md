@@ -142,6 +142,15 @@ in your shell.
 uv run --locked python -m api_test.client_credentials_smoke
 ```
 
+Add `--test-renewal` to any OAuth smoke command to simulate local access token
+expiry and verify that one automatic renewal succeeds and returns the same account.
+Client credentials renew through a fresh exchange. JWT and authorization-code
+renewal require a valid refresh token from the initial login.
+
+```
+uv run --locked python -m api_test.client_credentials_smoke --test-renewal
+```
+
 ### JWT and authorization code
 
 These tests use the same environment variables as the JavaScript SDK smoke tests.
@@ -289,7 +298,7 @@ version below, run the release tests, build both artifacts into a fresh director
 and check both artifacts with strict Twine validation and the shared verifier.
 
 ```sh
-release_version=1.0.0
+release_version=1.0.1
 release_commit=$(git rev-parse HEAD) &&
 release_dist=$(mktemp -d) &&
 uv sync --locked --python 3.15 &&

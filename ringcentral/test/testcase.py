@@ -19,7 +19,7 @@ class TestCase(unittest.TestCase):
         return sdk
 
     def add(self, mock, method, url, body, status=200):
-        mock.register_uri(
+        return mock.register_uri(
             method=method,
             url='https://whatever' + url,
             text= '' if body is None else json.dumps(body),

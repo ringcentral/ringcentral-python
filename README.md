@@ -14,7 +14,7 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 
 ## Important change logs
 
-### 1.0.0
+### 1.0.1
 
 - The SDK requires CPython 3.11 or later. CI tests CPython 3.11 through 3.15.
 - WebSocket subscriptions match server responses to requests, report changes after the server confirms them, and prevent duplicate subscription creation.
@@ -75,7 +75,8 @@ change the current session.
 ### Client credentials
 
 For an app configured for the OAuth client credentials grant, call `login()` with
-no arguments. Call `login()` again when the access token expires.
+no arguments. The SDK exchanges the client ID and secret for a fresh access token
+when a request needs one. Call `platform.refresh()` to renew the token explicitly.
 
 ```py
 from ringcentral import SDK
