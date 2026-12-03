@@ -1,5 +1,11 @@
 {% extends "default/module.html.jinja2" %}
 
+{% macro is_public(doc) %}
+    {% if doc.fullname not in ["ringcentral.platform.auth.CLIENT_CREDENTIALS", "ringcentral.platform.auth.APP_TOKEN_RENEWAL_WINDOW"] %}
+        {{ default_is_public(doc) }}
+    {% endif %}
+{% endmacro %}
+
 {# Keep links to inherited SDK methods even when their base modules are external. #}
 {% macro inherited(cls) %}
     {% for base, members in cls.inherited_members.items() %}

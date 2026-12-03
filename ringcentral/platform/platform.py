@@ -155,8 +155,7 @@ class Platform(Observable):
 
     def login(self, username='', extension='', password='', code='', redirect_uri='', jwt='', verifier=''):
         """
-            Authenticates a user or application. Call without arguments to use the
-            client ID and secret configured on the SDK for the client credentials grant.
+            Creates an authenticated session.
             A successful login replaces the previous authentication data, including any
             refresh token absent from the new response. Failed requests and malformed
             responses preserve the previous authentication data.
@@ -178,8 +177,6 @@ class Platform(Observable):
                 Exception: If the login attempt fails or invalid parameters are provided.
 
             Note:
-                - This method supports password, authorization code, JWT, and client credentials grants.
-                - Authenticated requests automatically renew client credentials tokens.
                 - It checks for the presence of required parameters and raises an exception if necessary.
                 - Deprecation warning is issued for username-password login; recommend using JWT or OAuth instead.
                 - Constructs the appropriate request body based on the provided parameters.
@@ -244,7 +241,6 @@ class Platform(Observable):
                 Exception: If the refresh token has expired or if any error occurs during the refresh process.
 
             Note:
-                - Client credentials sessions repeat the client credentials exchange.
                 - User sessions use their existing refresh token.
                 - Triggers the refreshSuccess or refreshError event based on the outcome of the refresh attempt.
         """

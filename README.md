@@ -14,6 +14,10 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 
 ## Important change logs
 
+### 1.0.2
+
+- Updated the SDK documentation and generated API reference.
+
 ### 1.0.1
 
 - The SDK requires CPython 3.11 or later. CI tests CPython 3.11 through 3.15.
@@ -30,7 +34,6 @@ __[Voice](https://developer.ringcentral.com/api-products/voice), [SMS/MMS](https
 - The SDK supports `websockets` versions 15 through 17. See [Subscribing for server events](#subscribing-for-server-events) if you use the underlying connection directly.
 - Upgraded to `observable` 1.x while preserving SDK callback registration and dispatch behavior.
 - Removed the unused `presence_subscription_mock()` and `subscription_mock()` methods from `ringcentral.test.TestCase`.
-- Apps configured for the OAuth client credentials grant can call `login()` without arguments.
 - A successful login replaces the prior authentication data. A failed request or malformed response leaves the current session intact.
 - This release carries forward the 0.9.3 certificate bundle fix by requiring `certifi>=2026.10.19`.
 - Installation requires Requests 2.33.0 or later and urllib3 2.8.0 or later within their 2.x series to pick up security fixes in existing environments.
@@ -71,21 +74,6 @@ Each successful login starts with fresh authentication data. If the new response
 omits a refresh token, the previous token is cleared. If the login request fails or its response is
 malformed, the prior session stays active. A refresh still in progress for a replaced login cannot
 change the current session.
-
-### Client credentials
-
-For an app configured for the OAuth client credentials grant, call `login()` with
-no arguments. The SDK exchanges the client ID and secret for a fresh access token
-when a request needs one. Call `platform.refresh()` to renew the token explicitly.
-
-```py
-from ringcentral import SDK
-
-platform = SDK('CLIENT_ID', 'CLIENT_SECRET', 'SERVER').platform()
-platform.login()
-account = platform.get('/restapi/v2/accounts/~').json_dict()
-print(account['id'])
-```
 
 ### Error handling
 

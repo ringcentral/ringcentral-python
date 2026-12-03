@@ -24,7 +24,7 @@ jobs:
         run: |
           docs_dir=$(mktemp -d)
           uv sync --locked
-          uv run --locked pdoc --template-directory .github/pdoc --output "$docs_dir" ./ringcentral
+          uv run --locked pdoc --template-directory .github/pdoc --output "$docs_dir" ./ringcentral '!^ringcentral\.platform\.platform_test$'
           test -s "$docs_dir/ringcentral.html"
           test -s "$docs_dir/ringcentral/test/testcase.html"
           grep -q 'id="WebSocketClient.on"' "$docs_dir/ringcentral/websocket/web_socket_client.html"

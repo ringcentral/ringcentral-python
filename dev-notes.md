@@ -131,26 +131,6 @@ Each test gets an access token, calls `GET /restapi/v2/accounts/~`, and prints t
 HTTP status and account JSON. The test fails if the response has no account ID.
 Use an app configured for the grant you are testing and authorized to read account details.
 
-### Client credentials
-
-Copy `.env.sample` to `.env` and set `RINGCENTRAL_SERVER_URL`,
-`RINGCENTRAL_CLIENT_ID`, and `RINGCENTRAL_CLIENT_SECRET` for a client credentials
-app with access to `GET /restapi/v2/accounts/~`. You can also export the variables
-in your shell.
-
-```
-uv run --locked python -m api_test.client_credentials_smoke
-```
-
-Add `--test-renewal` to any OAuth smoke command to simulate local access token
-expiry and verify that one automatic renewal succeeds and returns the same account.
-Client credentials renew through a fresh exchange. JWT and authorization-code
-renewal require a valid refresh token from the initial login.
-
-```
-uv run --locked python -m api_test.client_credentials_smoke --test-renewal
-```
-
 ### JWT and authorization code
 
 These tests use the same environment variables as the JavaScript SDK smoke tests.
@@ -169,6 +149,10 @@ port. Open the URL printed by the command and approve the request in your browse
 ```
 uv run --locked python -m api_test.auth_code_smoke
 ```
+
+Add `--test-renewal` to either command to simulate local access token expiry and
+verify that one automatic renewal succeeds and returns the same account. The
+initial login must return a valid refresh token.
 
 ## Run demos
 
@@ -298,7 +282,7 @@ version below, run the release tests, build both artifacts into a fresh director
 and check both artifacts with strict Twine validation and the shared verifier.
 
 ```sh
-release_version=1.0.1
+release_version=1.0.2
 release_commit=$(git rev-parse HEAD) &&
 release_dist=$(mktemp -d) &&
 uv sync --locked --python 3.15 &&
